@@ -11,8 +11,9 @@ pipeline {
         // por ejemplo "/srv/jenkins_home/workspace/${env.JOB_NAME}".
         HOST_WORKSPACE = "${env.WORKSPACE}"
         // Consola de administración de WildFly. Usuario de gestión (add-user.sh) en la credencial "wildfly-credentials"
-        WILDFLY_HOST = "192.168.1.10"
-        WILDFLY_PORT = "9990"
+        WILDFLY_MANAGEMENT = "http://192.168.1.10:9990/management"
+        // URL de las aplicaciones en ese WildFly (para esperar el health)
+        WILDFLY_URL = "http://192.168.1.10:8080"
     }
 
     stages {
@@ -38,68 +39,47 @@ pipeline {
                 }
             }
         }
-        stage("Construct pom") {
+        stage('Deploy WildFly') {
             steps {
-                withCredentials([[$class: 'UsernamePasswordMultiBinding', credentialsId: 'wildfly-credentials', usernameVariable: 'USER_SERVER', passwordVariable: 'PASS_SERVER']]) {
-                    dir("${env.PROJECTNAME}/") {
-                        sh "cat > pom.xml << EOF\n" +
-                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-                        "<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n" +
-                        "         xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n" +
-                        "    <modelVersion>4.0.0</modelVersion>\n" +
-                        "    <groupId>com.test.app</groupId>\n" +
-                        "    <artifactId>${env.PROJECTNAME}</artifactId>\n" +
-                        "    <version>0.0.1-SNAPSHOT</version>\n" +
-                        "    <packaging>war</packaging>\n" +
-                        "    <parent>\n" +
-                        "        <groupId>org.springframework.boot</groupId>\n" +
-                        "        <artifactId>spring-boot-starter-parent</artifactId>\n" +
-                        "        <version>2.7.18</version>\n" +
-                        "        <relativePath/> \n" +
-                        "    </parent>\n" +
-                        "    <properties>\n" +
-                        "		 <maven.build.skip>true</maven.build.skip>\n" +
-                        "    </properties>\n" +
-                        "    <build>\n" +
-                        "        <finalName>\\\${project.name}</finalName>\n" +
-                        "        <plugins>\n" +
-                        "            <plugin>\n" +
-                        "                <artifactId>maven-war-plugin</artifactId>\n" +
-                        "                <configuration>\n" +
-                        "                   <skip>true</skip>\n" +
-                        "                </configuration>\n" +
-                        "            </plugin> \n" +
-                        "            <plugin>\n" +
-                        "                <groupId>org.wildfly.plugins</groupId>\n" +
-                        "                <artifactId>wildfly-maven-plugin</artifactId>\n" +
-                        "                <version>5.0.1.Final</version>\n" +
-                        "                <configuration>\n" +
-                        "                    <hostname>${env.WILDFLY_HOST}</hostname>\n" +
-                        "                    <port>${env.WILDFLY_PORT}</port>\n" +
-                        "                    <username>${USER_SERVER}</username>\n" +
-                        "                    <password>${PASS_SERVER}</password>\n" +
-                        "                    <filename>\\\${project.name}.war</filename>\n" +
-                        "                </configuration>\n" +
-                        "                <executions>\n" +
-                        "                    <execution>\n" +
-                        "                        <goals>\n" +
-                        "                            <goal>deploy</goal>\n" +
-                        "                        </goals>\n" +
-                        "                    </execution>\n" +
-                        "                </executions>\n" +
-                        "            </plugin>\n" +
-                        "        </plugins>\n" +
-                        "    </build>\n" +
-                        "</project>\n"
-                    }
+                // API HTTP de administración de WildFly (puerto 9990, autenticación digest)
+                withCredentials([usernamePassword(credentialsId: 'wildfly-credentials', usernameVariable: 'WF_USER', passwordVariable: 'WF_PASSWORD')]) {
+                    sh '''
+                        set -eu
+                        WAR="$PROJECTNAME/target/$PROJECTNAME.war"
+                        NAME="$PROJECTNAME.war"
+                        ls -l "$WAR"
+                        mgmt() { curl -sS --digest -u "$WF_USER:$WF_PASSWORD" "$@"; }
+
+                        # 1. Sube el WAR al repositorio de contenido de WildFly y toma su hash
+                        RESP=$(mgmt -F "file=@$WAR" "$WILDFLY_MANAGEMENT/add-content")
+                        HASH=$(echo "$RESP" | sed -nE 's/.*"BYTES_VALUE" *: *"([^"]*)".*/\\1/p')
+                        [ -n "$HASH" ] || { echo "WildFly no aceptó el WAR: $RESP"; exit 1; }
+
+                        # 2. Si ya existe lo reemplaza; si no, lo agrega habilitado
+                        READ=$(printf '{"operation":"read-resource","address":[{"deployment":"%s"}]}' "$NAME")
+                        if mgmt -H "Content-Type: application/json" -d "$READ" "$WILDFLY_MANAGEMENT" | grep -q '"outcome" *: *"success"'; then
+                            OP=$(printf '{"operation":"full-replace-deployment","address":[],"name":"%s","enabled":true,"content":[{"hash":{"BYTES_VALUE":"%s"}}]}' "$NAME" "$HASH")
+                        else
+                            OP=$(printf '{"operation":"add","address":[{"deployment":"%s"}],"enabled":true,"content":[{"hash":{"BYTES_VALUE":"%s"}}]}' "$NAME" "$HASH")
+                        fi
+                        RESP=$(mgmt -H "Content-Type: application/json" -d "$OP" "$WILDFLY_MANAGEMENT")
+                        echo "$RESP"
+                        echo "$RESP" | grep -q '"outcome" *: *"success"'
+                    '''
                 }
             }
         }
-        stage("Deploy Wildfly") {
+        stage('Health Check') {
             steps {
-                dir("${env.PROJECTNAME}/") {
-                    sh "mvn wildfly:deploy"
-                }
+                sh '''
+                    for i in $(seq 1 36); do
+                        if curl -sf "$WILDFLY_URL/$PROJECTNAME/actuator/health" | grep -q '"UP"'; then
+                            echo "API arriba en $WILDFLY_URL/$PROJECTNAME/"; exit 0
+                        fi
+                        sleep 5
+                    done
+                    echo "La API no respondió en 3 minutos"; exit 1
+                '''
             }
         }
     }

@@ -11,7 +11,9 @@ pipeline {
         // por ejemplo "/srv/jenkins_home/workspace/${env.JOB_NAME}".
         HOST_WORKSPACE = "${env.WORKSPACE}"
         // URL del Tomcat Manager (texto). Usuario con el rol manager-script en la credencial "tomcat-credentials"
-        TOMCAT_URL = "http://127.0.0.1:8080/manager/text"
+        TOMCAT_URL = "http://192.168.1.10:8080/manager/text"
+        // URL de las aplicaciones en ese Tomcat (para esperar el health)
+        TOMCAT_APP_URL = "http://192.168.1.10:8080"
     }
 
     stages {
@@ -37,62 +39,32 @@ pipeline {
                 }
             }
         }
-        stage("Construct pom") {
+        stage('Deploy Tomcat') {
             steps {
-                withCredentials([[$class: 'UsernamePasswordMultiBinding', credentialsId: 'tomcat-credentials', usernameVariable: 'USER_SERVER', passwordVariable: 'PASS_SERVER']]) {
-                   dir("${env.PROJECTNAME}/") {
-                    sh "cat > pom.xml << EOF\n" +
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-                    "<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n" +
-                    "         xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n" +
-                    "    <modelVersion>4.0.0</modelVersion>\n" +
-                    "    <groupId>com.test.app</groupId>\n" +
-                    "    <artifactId>${env.PROJECTNAME}</artifactId>\n" +
-                    "    <version>0.0.1-SNAPSHOT</version>\n" +
-                    "    <packaging>war</packaging>\n" +
-                    "    <parent>\n" +
-                    "        <groupId>org.springframework.boot</groupId>\n" +
-                    "        <artifactId>spring-boot-starter-parent</artifactId>\n" +
-                    "        <version>2.7.18</version>\n" +
-                    "        <relativePath/> \n" +
-                    "    </parent>\n" +
-                    "    <properties>\n" +
-                    "		 <maven.build.skip>true</maven.build.skip>\n" +
-                    "    </properties>\n" +
-                    "    <build>\n" +
-                    "        <finalName>\\\${project.name}</finalName>\n" +
-                    "        <plugins>\n" +
-                    "            <plugin>\n" +
-                    "                <artifactId>maven-war-plugin</artifactId>\n" +
-                    "                <configuration>\n" +
-                    "                   <skip>true</skip>\n" +
-                    "                </configuration>\n" +
-                    "            </plugin> \n" +
-                    "            <plugin>\n" +
-                    "                <groupId>org.apache.tomcat.maven</groupId>\n" +
-                    "                <artifactId>tomcat7-maven-plugin</artifactId>\n" +
-                    "                <version>2.2</version>\n" +
-                    "                <configuration>\n" +
-                    "                    <url>${env.TOMCAT_URL}</url>\n" +
-                    "                    <username>${USER_SERVER}</username>\n" +
-                    "                    <password>${PASS_SERVER}</password>\n" +
-                    "                    <path>/\\\${project.name}</path>\n" +
-					"                    <update>true</update>\n" +
-                    "                </configuration>\n" +
-                    "            </plugin>\n" +
-                    "        </plugins>\n" +
-                    "    </build>\n" +
-                    "</project>\n"
-                   }
+                // API del manager de Tomcat (/manager/text/deploy): sube el WAR y reemplaza la versión anterior.
+                withCredentials([usernamePassword(credentialsId: 'tomcat-credentials', usernameVariable: 'TC_USER', passwordVariable: 'TC_PASSWORD')]) {
+                    sh '''
+                        set -eu
+                        WAR="$PROJECTNAME/target/$PROJECTNAME.war"
+                        ls -l "$WAR"
+                        RESP=$(curl -sS -u "$TC_USER:$TC_PASSWORD" -T "$WAR" "$TOMCAT_URL/deploy?path=/$PROJECTNAME&update=true")
+                        echo "$RESP"
+                        case "$RESP" in OK*) ;; *) echo "Tomcat no aceptó el WAR"; exit 1 ;; esac
+                    '''
                 }
-                
             }
         }
-        stage("Deploy Tomcat") {
+        stage('Health Check') {
             steps {
-                dir("${env.PROJECTNAME}/") {
-                sh "mvn tomcat7:deploy"
-                }
+                sh '''
+                    for i in $(seq 1 36); do
+                        if curl -sf "$TOMCAT_APP_URL/$PROJECTNAME/actuator/health" | grep -q '"UP"'; then
+                            echo "API arriba en $TOMCAT_APP_URL/$PROJECTNAME/"; exit 0
+                        fi
+                        sleep 5
+                    done
+                    echo "La API no respondió en 3 minutos"; exit 1
+                '''
             }
         }
     }

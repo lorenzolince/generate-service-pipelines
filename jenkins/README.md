@@ -6,16 +6,18 @@ Pipelines declarativos de ejemplo para desplegar una API generada con Generate S
 |---|---|---|
 | [`docker.jenkinsfile`](docker.jenkinsfile) | Contenedor Docker en el servidor de Jenkins | `EMBEDDED` |
 | [`kubernetes.jenkinsfile`](kubernetes.jenkinsfile) | Kubernetes con Helm (chart mínimo en [`kubernetes/`](../kubernetes/)) | `EMBEDDED` |
-| [`tomcat.jenkinsfile`](tomcat.jenkinsfile) | Apache Tomcat (Manager) | `TOMCAT` |
-| [`wildfly.jenkinsfile`](wildfly.jenkinsfile) | WildFly (consola de administración) | `WILDFLY` |
+| [`tomcat.jenkinsfile`](tomcat.jenkinsfile) | Apache Tomcat (API del manager, `curl`) | `TOMCAT` |
+| [`wildfly.jenkinsfile`](wildfly.jenkinsfile) | WildFly (API HTTP de administración, `curl`) | `WILDFLY` |
 | [`weblogic.jenkinsfile`](weblogic.jenkinsfile) | Oracle WebLogic (API REST de administración) | `WEBLOGIC` |
 
 ## Requisitos
 
 - Jenkins con los plugins **Pipeline** y **Credentials Binding**.
 - Docker disponible para Jenkins (para ejecutar `lorenzolince/generate-devops`).
-- Tomcat y WildFly: Maven en el agente.
-- WebLogic: `curl` en el agente. Despliega con la API REST de administración de WebLogic (`/management/weblogic/latest`, activa desde 12.2.1), sin Maven ni `weblogic-maven-plugin`; si tu dominio la tiene apagada: *Domain → Configuration → General → Advanced → Enable RESTful Management Services*.
+- Tomcat, WildFly y WebLogic: `curl` en el agente. Despliegan con la API de cada servidor, sin Maven ni plugins:
+  - Tomcat: API del manager (`/manager/text/deploy`), usuario con el rol `manager-script`.
+  - WildFly: API HTTP de administración (puerto 9990, autenticación digest), usuario de `add-user.sh`.
+  - WebLogic: API REST de administración (`/management/weblogic/latest`, activa desde 12.2.1); si tu dominio la tiene apagada: *Domain → Configuration → General → Advanced → Enable RESTful Management Services*.
 - Kubernetes: `helm` y `kubectl` en el agente y un registro de imágenes al que Jenkins pueda subir y del que el clúster pueda descargar.
 
 ## Crear el job
