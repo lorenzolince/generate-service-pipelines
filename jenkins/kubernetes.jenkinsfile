@@ -11,7 +11,7 @@ pipeline {
         // Jenkins en un contenedor que usa el Docker del host: pon la ruta del volumen en el host,
         // por ejemplo "/srv/jenkins_home/workspace/${env.JOB_NAME}".
         HOST_WORKSPACE = "${env.WORKSPACE}"
-        // Carpeta en el servidor de Jenkins con el chart y env-to-values.sh de este repositorio (jenkins/kubernetes)
+        // Carpeta en el servidor de Jenkins con el chart y env-to-values.sh de este repositorio (kubernetes/)
         K8S_FILES = "/var/jenkins_home/generate-service/kubernetes"
         // Registro de imágenes al que Jenkins puede subir (docker login hecho) y del que el clúster puede descargar
         REGISTRY = "registry.example.com"

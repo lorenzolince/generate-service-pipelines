@@ -14,6 +14,12 @@ Generate Service genera el microservicio y dispara tu pipeline; el pipeline desc
 | `bitbucket/` | Bitbucket Pipelines | Próximamente |
 | `github-actions/` | GitHub Actions | Próximamente |
 
+Archivos comunes a todos los proveedores:
+
+| Carpeta | Contenido |
+|---|---|
+| [`kubernetes/`](kubernetes/) | Chart mínimo de Helm (Deployment + Service) y `env-to-values.sh` para desplegar en Kubernetes |
+
 Cualquier otro proveedor sirve si cumple lo que describe [Qué debe hacer un pipeline](#qué-debe-hacer-un-pipeline).
 
 ## Cómo funciona

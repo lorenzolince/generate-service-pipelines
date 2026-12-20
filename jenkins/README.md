@@ -5,7 +5,7 @@ Pipelines declarativos de ejemplo para desplegar una API generada con Generate S
 | Archivo | Destino | Application server en Generate Service |
 |---|---|---|
 | [`docker.jenkinsfile`](docker.jenkinsfile) | Contenedor Docker en el servidor de Jenkins | `EMBEDDED` |
-| [`kubernetes.jenkinsfile`](kubernetes.jenkinsfile) | Kubernetes con Helm (chart mínimo en [`kubernetes/`](kubernetes/)) | `EMBEDDED` |
+| [`kubernetes.jenkinsfile`](kubernetes.jenkinsfile) | Kubernetes con Helm (chart mínimo en [`kubernetes/`](../kubernetes/)) | `EMBEDDED` |
 | [`tomcat.jenkinsfile`](tomcat.jenkinsfile) | Apache Tomcat (Manager) | `TOMCAT` |
 | [`wildfly.jenkinsfile`](wildfly.jenkinsfile) | WildFly (consola de administración) | `WILDFLY` |
 | [`weblogic.jenkinsfile`](weblogic.jenkinsfile) | Oracle WebLogic (t3) | `WEBLOGIC` |
@@ -66,7 +66,7 @@ HOST_WORKSPACE = "/srv/jenkins_home/workspace/${env.JOB_NAME}"
 
 ## Kubernetes
 
-1. Copia la carpeta [`kubernetes/`](kubernetes/) a una ruta del servidor de Jenkins y ponla en `K8S_FILES`.
+1. Copia la carpeta [`kubernetes/`](../kubernetes/) a una ruta del servidor de Jenkins y ponla en `K8S_FILES`.
 2. Haz `docker login` en Jenkins contra tu registro y ponlo en `REGISTRY`.
 3. Si el registro pide autenticación para descargar, crea el secret en el namespace y agrega `--set imagePullSecret=<nombre>` al `helm upgrade`:
 
