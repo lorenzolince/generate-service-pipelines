@@ -1,0 +1,68 @@
+pipeline {
+    agent any
+    parameters {
+        string(name: 'project', defaultValue: '', description: 'Proyecto generado (lo envía Generate Service)')
+        string(name: 'projectName', defaultValue: '', description: 'Carpeta del proyecto (opcional; si falta se detecta)')
+        string(name: 'DOCKER_PORT', defaultValue: '8080', description: 'Puerto publicado en el host')
+        string(name: 'ARTEFACT', defaultValue: 'BINARY', description: 'BINARY (jar ya compilado) o SRC (compilar aquí con Maven)')
+    }
+    environment {
+        // Carpeta del workspace tal como la ve el Docker que ejecuta generate-devops.
+        // Jenkins instalado en el host: deja env.WORKSPACE.
+        // Jenkins en un contenedor que usa el Docker del host: pon la ruta del volumen en el host,
+        // por ejemplo "/srv/jenkins_home/workspace/${env.JOB_NAME}".
+        HOST_WORKSPACE = "${env.WORKSPACE}"
+    }
+
+    stages {
+        stage('Generate Service') {
+            steps {
+                // Limpia el workspace: generate-devops deja aquí la carpeta del proyecto
+                sh 'rm -rf ./*'
+                sh 'docker pull lorenzolince/generate-devops:latest'
+                // "project" lo envía Generate Service; generate-devops descarga y compila el proyecto.
+                // Opcional: -v "$HOME/.m2":/app/.m2 para reutilizar la caché de Maven.
+                // Solo si usas un ambiente distinto de producción: -e "API_ENDPOINT_RECEPTION=https://..."
+                sh 'docker run --rm -v "$HOST_WORKSPACE":/app/data -e "PROJECT=$project" lorenzolince/generate-devops:latest'
+            }
+        }
+        stage('Detect Project Folder') {
+            steps {
+                script {
+                    env.PROJECTNAME = params.projectName ?: ''
+                    if (!env.PROJECTNAME.trim()) {
+                        env.PROJECTNAME = sh(script: "ls -td */ | grep -v '@tmp' | head -1 | sed 's#/##'", returnStdout: true).trim()
+                    }
+                    echo "PROJECTNAME: ${env.PROJECTNAME}"
+                }
+            }
+        }
+        stage('Enable Swagger and GraphQL UI') {
+            // Opcional: en el .env generado la documentación viene apagada
+            steps {
+                dir("${env.PROJECTNAME}/") {
+                    sh 'sed -i "s/^GRAPHQL_SPQR_GUI_ENABLED=.*/GRAPHQL_SPQR_GUI_ENABLED=true/" .env'
+                    sh 'sed -i "s/^SPRINGDOC_ENABLED=.*/SPRINGDOC_ENABLED=true/" .env'
+                    sh 'sed -i "s/^SPRINGDOC_UI_ENABLED=.*/SPRINGDOC_UI_ENABLED=true/" .env'
+                }
+            }
+        }
+        stage('Maven Compile') {
+            when { expression { params.ARTEFACT == 'SRC' } }
+            steps {
+                dir("${env.PROJECTNAME}/") {
+                    sh 'mvn clean package -DskipTests'
+                }
+            }
+        }
+        stage('Docker Build and Run') {
+            steps {
+                dir("${env.PROJECTNAME}/") {
+                    // runDocker.sh viene en el proyecto: construye la imagen y levanta el contenedor con el .env
+                    sh 'chmod 755 runDocker.sh'
+                    sh './runDocker.sh "$DOCKER_PORT"'
+                }
+            }
+        }
+    }
+}

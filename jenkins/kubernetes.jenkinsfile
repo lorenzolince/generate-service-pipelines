@@ -1,0 +1,115 @@
+pipeline {
+    agent any
+    parameters {
+        string(name: 'project', defaultValue: '', description: 'Proyecto generado (lo envía Generate Service)')
+        string(name: 'projectName', defaultValue: '', description: 'Carpeta del proyecto (opcional; si falta se detecta)')
+        string(name: 'K8S_PORT', defaultValue: '80', description: 'Puerto del Service')
+    }
+    environment {
+        // Carpeta del workspace tal como la ve el Docker que ejecuta generate-devops.
+        // Jenkins instalado en el host: deja env.WORKSPACE.
+        // Jenkins en un contenedor que usa el Docker del host: pon la ruta del volumen en el host,
+        // por ejemplo "/srv/jenkins_home/workspace/${env.JOB_NAME}".
+        HOST_WORKSPACE = "${env.WORKSPACE}"
+        // Carpeta en el servidor de Jenkins con el chart y env-to-values.sh de este repositorio (jenkins/kubernetes)
+        K8S_FILES = "/var/jenkins_home/generate-service/kubernetes"
+        // Registro de imágenes al que Jenkins puede subir (docker login hecho) y del que el clúster puede descargar
+        REGISTRY = "registry.example.com"
+        NAMESPACE = "default"
+        // Tipo de Service: ClusterIP, NodePort o LoadBalancer
+        SERVICE_TYPE = "LoadBalancer"
+        // Credencial de Jenkins de tipo "Secret file" con el kubeconfig del clúster
+        KUBECONFIG_CREDENTIAL = "k8s-kubeconfig"
+    }
+
+    stages {
+        stage('Generate Service') {
+            steps {
+                // Limpia el workspace: generate-devops deja aquí la carpeta del proyecto
+                sh 'rm -rf ./*'
+                sh 'docker pull lorenzolince/generate-devops:latest'
+                // "project" lo envía Generate Service; generate-devops descarga y compila el proyecto.
+                // Opcional: -v "$HOME/.m2":/app/.m2 para reutilizar la caché de Maven.
+                // Solo si usas un ambiente distinto de producción: -e "API_ENDPOINT_RECEPTION=https://..."
+                sh 'docker run --rm -v "$HOST_WORKSPACE":/app/data -e "PROJECT=$project" lorenzolince/generate-devops:latest'
+            }
+        }
+        stage('Detect Project Folder') {
+            steps {
+                script {
+                    env.PROJECTNAME = params.projectName ?: ''
+                    if (!env.PROJECTNAME.trim()) {
+                        env.PROJECTNAME = sh(script: "ls -td */ | grep -v '@tmp' | head -1 | sed 's#/##'", returnStdout: true).trim()
+                    }
+                    echo "PROJECTNAME: ${env.PROJECTNAME}"
+                }
+            }
+        }
+        stage('Image Name') {
+            steps {
+                script {
+                    // Nombre válido en Kubernetes: minúsculas y guiones
+                    env.APP_NAME = env.PROJECTNAME.toLowerCase().replace('_', '-')
+                    env.IMAGE = "${env.REGISTRY}/${env.APP_NAME}:${env.BUILD_NUMBER}"
+                    echo "APP_NAME: ${env.APP_NAME}  IMAGE: ${env.IMAGE}"
+                }
+            }
+        }
+        stage('Helm Values') {
+            steps {
+                dir("${env.PROJECTNAME}/") {
+                    // Opcional: activa Swagger y la GUI de GraphQL
+                    sh 'sed -i "s/^GRAPHQL_SPQR_GUI_ENABLED=.*/GRAPHQL_SPQR_GUI_ENABLED=true/" .env'
+                    sh 'sed -i "s/^SPRINGDOC_ENABLED=.*/SPRINGDOC_ENABLED=true/" .env'
+                    sh 'sed -i "s/^SPRINGDOC_UI_ENABLED=.*/SPRINGDOC_UI_ENABLED=true/" .env'
+                    sh '"$K8S_FILES/env-to-values.sh" .env > k8s-values.yaml'
+                }
+            }
+        }
+        stage('Docker Build and Push') {
+            steps {
+                dir("${env.PROJECTNAME}/") {
+                    sh 'docker build -t "$IMAGE" .'
+                    sh 'docker push "$IMAGE"'
+                    sh 'docker rmi "$IMAGE" || true'
+                }
+            }
+        }
+        stage('Deploy Kubernetes') {
+            steps {
+                dir("${env.PROJECTNAME}/") {
+                    withCredentials([file(credentialsId: env.KUBECONFIG_CREDENTIAL, variable: 'KUBECONFIG')]) {
+                        // Si el registro pide autenticación, crea un secret docker-registry en el namespace
+                        // y agrega: --set imagePullSecret=<nombre>
+                        sh '''
+                          helm upgrade --install "$APP_NAME" "$K8S_FILES/chart" \
+                            --namespace "$NAMESPACE" \
+                            -f k8s-values.yaml \
+                            --set image.repository="$REGISTRY/$APP_NAME" \
+                            --set-string image.tag="$BUILD_NUMBER" \
+                            --set service.type="$SERVICE_TYPE" \
+                            --set service.port="$K8S_PORT" \
+                            --wait --timeout 5m
+                        '''
+                    }
+                }
+            }
+        }
+        stage('Health Check') {
+            steps {
+                withCredentials([file(credentialsId: env.KUBECONFIG_CREDENTIAL, variable: 'KUBECONFIG')]) {
+                    sh '''
+                      for i in $(seq 1 36); do
+                        if kubectl -n "$NAMESPACE" exec deploy/"$APP_NAME" -- curl -sf http://localhost:8080/actuator/health; then
+                          echo; kubectl -n "$NAMESPACE" get svc "$APP_NAME"; exit 0
+                        fi
+                        sleep 5
+                      done
+                      kubectl -n "$NAMESPACE" logs deploy/"$APP_NAME" --tail=60
+                      exit 1
+                    '''
+                }
+            }
+        }
+    }
+}

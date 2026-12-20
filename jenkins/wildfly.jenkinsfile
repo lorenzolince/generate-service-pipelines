@@ -1,27 +1,41 @@
 pipeline {
     agent any
     parameters {
-        string(name: 'projectName', defaultValue: '', description: 'project name')
-        string(name: 'project', defaultValue: '', description: 'project contest')
-        string(name: 'URL_RECEPTION', defaultValue: '', description: 'URL_RECEPTION')
+        string(name: 'project', defaultValue: '', description: 'Proyecto generado (lo envía Generate Service)')
+        string(name: 'projectName', defaultValue: '', description: 'Carpeta del proyecto (opcional; si falta se detecta)')
     }
     environment {
-        PROJECTNAME = "${params.projectName}"
-            PROJECT = "${params.project}"
-            VOUMENPATH = "/home/lorenzolince/docker/jenkins/jenkins_home/workspace/deployment-wildfly"
-            URL_RECEPTION = "${params.URL_RECEPTION}"
-            WILDFLY_HOST = "127.0.0.1"
-            WILDFLY_PORT = "9990"
-            TOKEN_APP = "MIIBI"
+        // Carpeta del workspace tal como la ve el Docker que ejecuta generate-devops.
+        // Jenkins instalado en el host: deja env.WORKSPACE.
+        // Jenkins en un contenedor que usa el Docker del host: pon la ruta del volumen en el host,
+        // por ejemplo "/srv/jenkins_home/workspace/${env.JOB_NAME}".
+        HOST_WORKSPACE = "${env.WORKSPACE}"
+        // Consola de administración de WildFly. Usuario de gestión (add-user.sh) en la credencial "wildfly-credentials"
+        WILDFLY_HOST = "192.168.1.10"
+        WILDFLY_PORT = "9990"
     }
 
     stages {
         stage('Generate Service') {
             steps {
-                echo "PROJECT:  ${env.PROJECTNAME}"
-                echo "URL_RECEPTION:  ${env.URL_RECEPTION}"
-                sh "rm -rf *"
-                sh "docker run --rm -v ${env.VOUMENPATH}:/app/data -e 'API_ENDPOINT_RECEPTION=${env.URL_RECEPTION}' -e 'TOKEN_APP=${env.TOKEN_APP}' -e 'PROJECT=${env.PROJECT}' lorenzolince/generate-devops "
+                // Limpia el workspace: generate-devops deja aquí la carpeta del proyecto
+                sh 'rm -rf ./*'
+                sh 'docker pull lorenzolince/generate-devops:latest'
+                // "project" lo envía Generate Service; generate-devops descarga y compila el proyecto.
+                // Opcional: -v "$HOME/.m2":/app/.m2 para reutilizar la caché de Maven.
+                // Solo si usas un ambiente distinto de producción: -e "API_ENDPOINT_RECEPTION=https://..."
+                sh 'docker run --rm -v "$HOST_WORKSPACE":/app/data -e "PROJECT=$project" lorenzolince/generate-devops:latest'
+            }
+        }
+        stage('Detect Project Folder') {
+            steps {
+                script {
+                    env.PROJECTNAME = params.projectName ?: ''
+                    if (!env.PROJECTNAME.trim()) {
+                        env.PROJECTNAME = sh(script: "ls -td */ | grep -v '@tmp' | head -1 | sed 's#/##'", returnStdout: true).trim()
+                    }
+                    echo "PROJECTNAME: ${env.PROJECTNAME}"
+                }
             }
         }
         stage("Construct pom") {
@@ -85,7 +99,6 @@ pipeline {
             steps {
                 dir("${env.PROJECTNAME}/") {
                     sh "mvn wildfly:deploy"
-                    sh "rm -rf *"
                 }
             }
         }

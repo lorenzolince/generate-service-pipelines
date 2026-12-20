@@ -1,0 +1,26 @@
+# Valores por defecto. El pipeline sobrescribe image.repository, image.tag y env.
+replicaCount: 1
+
+image:
+  repository: registry.example.com/my-api
+  tag: latest
+  pullPolicy: IfNotPresent
+
+# Nombre de un secret de tipo docker-registry ya creado en el namespace (opcional)
+imagePullSecret: ""
+
+containerPort: 8080
+
+service:
+  type: ClusterIP
+  port: 80
+
+# Variables de entorno del contenedor (el pipeline las arma desde el .env del proyecto)
+env: {}
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 1Gi

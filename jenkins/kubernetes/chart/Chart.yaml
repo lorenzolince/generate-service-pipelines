@@ -1,0 +1,5 @@
+apiVersion: v2
+name: generate-service-api
+description: Chart mínimo de ejemplo para una API generada con Generate Service (Deployment + Service)
+type: application
+version: 0.1.0
