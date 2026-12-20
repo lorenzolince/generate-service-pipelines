@@ -1,0 +1,46 @@
+# Despliegue del WAR en WildFly con la API HTTP de administración (puerto 9990, autenticación digest).
+# Variables del proyecto en GitLab: WILDFLY_USER y WILDFLY_PASSWORD (usuario de administración).
+# La base de datos la da WildFly por JNDI (datasource configurado en el servidor).
+
+deploy_wildfly:
+  extends: .generate_service
+  rules:
+    - if: '$TARGET == "wildfly"'
+  variables:
+    WILDFLY_MANAGEMENT: "http://192.168.1.10:9990/management"
+    WILDFLY_URL: "http://192.168.1.10:8080"
+  script:
+    - '[ -n "${WILDFLY_USER:-}" ] && [ -n "${WILDFLY_PASSWORD:-}" ] || { echo "Faltan WILDFLY_USER y WILDFLY_PASSWORD en las variables del proyecto"; exit 1; }'
+    - WAR="$WORK/$PROJECTNAME/target/$PROJECTNAME.war"
+    - ls -l "$WAR"
+    - apk add -q --no-cache curl
+    - |
+      mgmt() { curl -sS --digest -u "$WILDFLY_USER:$WILDFLY_PASSWORD" "$@"; }
+
+    # 1. Sube el WAR al repositorio de contenido de WildFly y toma su hash
+    - |
+      RESP=$(mgmt -F "file=@$WAR" "$WILDFLY_MANAGEMENT/add-content")
+      HASH=$(echo "$RESP" | sed -n 's/.*"BYTES_VALUE" *: *"\([^"]*\)".*/\1/p')
+      [ -n "$HASH" ] || { echo "WildFly no aceptó el WAR: $RESP"; exit 1; }
+
+    # 2. Si ya existe lo reemplaza; si no, lo agrega habilitado
+    - |
+      EXISTS=$(mgmt -H "Content-Type: application/json" -d "{\"operation\":\"read-resource\",\"address\":[{\"deployment\":\"$PROJECTNAME.war\"}]}" "$WILDFLY_MANAGEMENT")
+      if echo "$EXISTS" | grep -q '"outcome" *: *"success"'; then
+        OP="{\"operation\":\"full-replace-deployment\",\"address\":[],\"name\":\"$PROJECTNAME.war\",\"enabled\":true,\"content\":[{\"hash\":{\"BYTES_VALUE\":\"$HASH\"}}]}"
+      else
+        OP="{\"operation\":\"add\",\"address\":[{\"deployment\":\"$PROJECTNAME.war\"}],\"enabled\":true,\"content\":[{\"hash\":{\"BYTES_VALUE\":\"$HASH\"}}]}"
+      fi
+      RESP=$(mgmt -H "Content-Type: application/json" -d "$OP" "$WILDFLY_MANAGEMENT")
+      echo "$RESP"
+      echo "$RESP" | grep -q '"outcome" *: *"success"'
+
+    # 3. Espera a que la API responda
+    - |
+      for i in $(seq 1 36); do
+        if curl -sf "$WILDFLY_URL/$PROJECTNAME/actuator/health" | grep -q '"UP"'; then
+          echo "API arriba en $WILDFLY_URL/$PROJECTNAME/"; exit 0
+        fi
+        sleep 5
+      done
+      echo "La API no respondió en 3 minutos"; exit 1

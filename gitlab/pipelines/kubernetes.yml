@@ -1,0 +1,69 @@
+# Despliegue en Kubernetes: construye la imagen con el Dockerfile del proyecto, la sube a tu
+# registro y la instala con Helm usando el chart mínimo de kubernetes/ (Deployment + Service).
+#
+# Variables del proyecto en GitLab (Settings -> CI/CD -> Variables):
+#   KUBECONFIG_FILE                    tipo "File": kubeconfig con permiso en el namespace
+#   REGISTRY_USER / REGISTRY_PASSWORD  credencial del registro de imágenes
+# Opcionales (o como variables[...] desde Generate Service):
+#   K8S_NAMESPACE, K8S_SERVICE_TYPE, K8S_PORT, K8S_HEALTH_URL, ARTEFACT (BINARY | SRC)
+
+deploy_kubernetes:
+  extends: .generate_service
+  rules:
+    - if: '$TARGET == "kubernetes"'
+  variables:
+    REGISTRY: "registry.example.com"
+    # Secret de tipo docker-registry ya creado en el namespace (vacío si el registro es público)
+    PULL_SECRET: ""
+    K8S_NAMESPACE: "apis"
+    K8S_SERVICE_TYPE: "ClusterIP"
+    K8S_PORT: "80"
+    # URL de health desde el runner, por ejemplo http://192.168.1.10:8080/actuator/health (opcional)
+    K8S_HEALTH_URL: ""
+    ARTEFACT: "BINARY"
+  script:
+    - test -n "${KUBECONFIG_FILE:-}" || { echo "Falta la variable KUBECONFIG_FILE"; exit 1; }
+    - export KUBECONFIG="$KUBECONFIG_FILE"
+    - apk add -q --no-cache helm kubectl
+
+    # Opcional: Swagger y GUI de GraphQL encendidos (en el .env generado vienen apagados)
+    - sed -i -e 's/^SPRINGDOC_ENABLED=.*/SPRINGDOC_ENABLED=true/' -e 's/^SPRINGDOC_UI_ENABLED=.*/SPRINGDOC_UI_ENABLED=true/' -e 's/^GRAPHQL_SPQR_GUI_ENABLED=.*/GRAPHQL_SPQR_GUI_ENABLED=true/' "$WORK/$PROJECTNAME/.env"
+
+    # Código fuente: compilar con Maven en un contenedor
+    - |
+      if [ "$ARTEFACT" = "SRC" ]; then
+        docker run --rm -v "$HOST_WORK/$PROJECTNAME":/build -w /build maven:3.9-eclipse-temurin-17 mvn -q -B clean package -DskipTests
+      fi
+    - cd "$WORK/$PROJECTNAME"
+    - APP_NAME=$(echo "$PROJECTNAME" | tr 'A-Z' 'a-z')
+    - IMAGE="$REGISTRY/$APP_NAME:$CI_PIPELINE_ID"
+
+    # Imagen de la API
+    - echo "$REGISTRY_PASSWORD" | docker login -u "$REGISTRY_USER" --password-stdin "$REGISTRY"
+    - docker build -q -t "$IMAGE" .
+    - docker push -q "$IMAGE"
+    - docker rmi "$IMAGE" >/dev/null || true
+
+    # .env -> variables del contenedor y despliegue con Helm
+    - sh "$CI_PROJECT_DIR/kubernetes/env-to-values.sh" .env > k8s-values.yaml
+    - |
+      helm upgrade --install "$APP_NAME" "$CI_PROJECT_DIR/kubernetes/chart" \
+        --namespace "$K8S_NAMESPACE" --create-namespace \
+        -f k8s-values.yaml \
+        --set image.repository="$REGISTRY/$APP_NAME" \
+        --set image.tag="$CI_PIPELINE_ID" \
+        --set imagePullSecret="$PULL_SECRET" \
+        --set service.type="$K8S_SERVICE_TYPE" \
+        --set service.port="$K8S_PORT"
+    - kubectl -n "$K8S_NAMESPACE" rollout status deploy/"$APP_NAME" --timeout=180s || { kubectl -n "$K8S_NAMESPACE" describe pod -l app="$APP_NAME" | tail -30; exit 1; }
+
+    # Espera a que la API responda (si indicaste K8S_HEALTH_URL)
+    - |
+      [ -n "$K8S_HEALTH_URL" ] || { echo "Desplegado: $APP_NAME en $K8S_NAMESPACE"; exit 0; }
+      for i in $(seq 1 36); do
+        if wget -qO- "$K8S_HEALTH_URL" 2>/dev/null | grep -q '"UP"'; then
+          echo "API arriba: $K8S_HEALTH_URL"; exit 0
+        fi
+        sleep 5
+      done
+      echo "La API no respondió en 3 minutos"; kubectl -n "$K8S_NAMESPACE" logs deploy/"$APP_NAME" --tail=80; exit 1

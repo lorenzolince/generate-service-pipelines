@@ -1,0 +1,45 @@
+# Despliegue del WAR en WebLogic con la API REST de administración (/management/weblogic/latest).
+# Variables del proyecto en GitLab: WEBLOGIC_USER y WEBLOGIC_PASSWORD (administrador del dominio).
+# La base de datos la da WebLogic por JNDI (datasource del dominio; con tipos objeto de Oracle, desmarca "Wrap Data Types").
+
+deploy_weblogic:
+  extends: .generate_service
+  rules:
+    - if: '$TARGET == "weblogic"'
+  variables:
+    WEBLOGIC_URL: "http://192.168.1.10:7001"
+    WEBLOGIC_TARGET: "AdminServer"
+  script:
+    - '[ -n "${WEBLOGIC_USER:-}" ] && [ -n "${WEBLOGIC_PASSWORD:-}" ] || { echo "Faltan WEBLOGIC_USER y WEBLOGIC_PASSWORD en las variables del proyecto"; exit 1; }'
+    - WAR="$WORK/$PROJECTNAME/target/$PROJECTNAME.war"
+    - ls -l "$WAR"
+    - apk add -q --no-cache curl
+    - |
+      API="$WEBLOGIC_URL/management/weblogic/latest"
+      wl() { curl -sS -u "$WEBLOGIC_USER:$WEBLOGIC_PASSWORD" -H "Accept: application/json" -H "X-Requested-By: gitlab" "$@"; }
+
+    # 1. Si la aplicación ya existe, la quita (WebLogic abre y activa la sesión de edición solo)
+    - |
+      CODE=$(wl -o /dev/null -w "%{http_code}" "$API/edit/appDeployments/$PROJECTNAME")
+      if [ "$CODE" = "200" ]; then
+        echo "Quitando la versión anterior de $PROJECTNAME"
+        wl -X DELETE -o /dev/null -w "DELETE %{http_code}\n" "$API/edit/appDeployments/$PROJECTNAME"
+      fi
+
+    # 2. Sube el WAR y lo despliega en el servidor
+    - |
+      CODE=$(wl -o /tmp/resp.json -w "%{http_code}" -X POST \
+        -F "model={name: '$PROJECTNAME', targets: [ { identity: [ servers, '$WEBLOGIC_TARGET' ] } ] }" \
+        -F "sourcePath=@$WAR" "$API/edit/appDeployments")
+      cat /tmp/resp.json; echo
+      [ "$CODE" = "201" ] || { echo "WebLogic respondió $CODE"; exit 1; }
+
+    # 3. Espera a que la API responda
+    - |
+      for i in $(seq 1 36); do
+        if curl -sf "$WEBLOGIC_URL/$PROJECTNAME/actuator/health" | grep -q '"UP"'; then
+          echo "API arriba en $WEBLOGIC_URL/$PROJECTNAME/"; exit 0
+        fi
+        sleep 5
+      done
+      echo "La API no respondió en 3 minutos"; exit 1

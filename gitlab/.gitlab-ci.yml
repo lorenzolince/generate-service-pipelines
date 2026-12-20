@@ -1,0 +1,33 @@
+# Pipelines de despliegue para Generate Service (GitLab CI/CD).
+#
+# Solo corren cuando Generate Service los dispara por la trigger API (o a mano desde la web o la API):
+# un push al repositorio no ejecuta nada. En el repositorio solo se guardan estos pipelines.
+#
+# Variables que envía Generate Service (POST, parámetros como formulario):
+#   variables[PROJECT]  primer parámetro: el proyecto generado (su valor lo pone Generate Service)
+#   variables[TARGET]   destino: docker | tomcat | wildfly | weblogic | kubernetes
+#   token, ref          token del trigger y rama (por ejemplo main)
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE =~ /^(trigger|web|api)$/'
+    - when: never
+
+stages:
+  - deploy
+
+variables:
+  # Carpeta de trabajo compartida entre el runner y los jobs (ver README):
+  # HOST_BASE es la ruta en el servidor del runner y JOB_BASE la misma carpeta vista desde el job.
+  HOST_BASE: "/srv/gitlab-runner/data/generate-service"
+  JOB_BASE: "/shared/generate-service"
+  # Solo si usas un ambiente distinto de producción:
+  # API_ENDPOINT_RECEPTION: "https://..."
+
+include:
+  - local: pipelines/common.yml
+  - local: pipelines/docker.yml
+  - local: pipelines/tomcat.yml
+  - local: pipelines/wildfly.yml
+  - local: pipelines/weblogic.yml
+  - local: pipelines/kubernetes.yml

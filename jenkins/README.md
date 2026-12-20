@@ -8,13 +8,14 @@ Pipelines declarativos de ejemplo para desplegar una API generada con Generate S
 | [`kubernetes.jenkinsfile`](kubernetes.jenkinsfile) | Kubernetes con Helm (chart mínimo en [`kubernetes/`](../kubernetes/)) | `EMBEDDED` |
 | [`tomcat.jenkinsfile`](tomcat.jenkinsfile) | Apache Tomcat (Manager) | `TOMCAT` |
 | [`wildfly.jenkinsfile`](wildfly.jenkinsfile) | WildFly (consola de administración) | `WILDFLY` |
-| [`weblogic.jenkinsfile`](weblogic.jenkinsfile) | Oracle WebLogic (t3) | `WEBLOGIC` |
+| [`weblogic.jenkinsfile`](weblogic.jenkinsfile) | Oracle WebLogic (API REST de administración) | `WEBLOGIC` |
 
 ## Requisitos
 
 - Jenkins con los plugins **Pipeline** y **Credentials Binding**.
 - Docker disponible para Jenkins (para ejecutar `lorenzolince/generate-devops`).
-- Tomcat, WildFly y WebLogic: Maven en el agente. WebLogic además necesita `com.oracle.weblogic:weblogic-maven-plugin` en tu repositorio Maven (lo publica Oracle con la instalación de WebLogic).
+- Tomcat y WildFly: Maven en el agente.
+- WebLogic: `curl` en el agente. Despliega con la API REST de administración de WebLogic (`/management/weblogic/latest`, activa desde 12.2.1), sin Maven ni `weblogic-maven-plugin`; si tu dominio la tiene apagada: *Domain → Configuration → General → Advanced → Enable RESTful Management Services*.
 - Kubernetes: `helm` y `kubectl` en el agente y un registro de imágenes al que Jenkins pueda subir y del que el clúster pueda descargar.
 
 ## Crear el job

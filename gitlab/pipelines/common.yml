@@ -1,0 +1,22 @@
+# Plantilla común: descarga el proyecto con generate-devops en una carpeta propia del pipeline
+# y la borra al terminar. Deja PROJECTNAME, WORK (ruta en el job) y HOST_WORK (ruta en el host).
+
+.generate_service:
+  stage: deploy
+  image: docker:26
+  tags:
+    - docker   # etiqueta de tu runner con Docker
+  before_script:
+    - set -eu
+    - '[ -n "${PROJECT:-}" ] || { echo "Falta la variable PROJECT"; exit 1; }'
+    - WORK="$JOB_BASE/$CI_PIPELINE_ID"
+    - HOST_WORK="$HOST_BASE/$CI_PIPELINE_ID"
+    - mkdir -p "$WORK"
+    - docker pull -q lorenzolince/generate-devops:latest
+    - docker run --rm -u 0 -v "$HOST_WORK":/app/data -e "PROJECT=$PROJECT" ${API_ENDPOINT_RECEPTION:+-e "API_ENDPOINT_RECEPTION=$API_ENDPOINT_RECEPTION"} lorenzolince/generate-devops:latest
+    - PROJECTNAME=$(ls -1 "$WORK" | head -n 1)
+    - '[ -n "$PROJECTNAME" ] || { echo "generate-devops no dejó ninguna carpeta"; exit 1; }'
+    - echo "Proyecto $PROJECTNAME"
+  after_script:
+    # Borra solo la carpeta de este pipeline
+    - rm -rf "$JOB_BASE/$CI_PIPELINE_ID"

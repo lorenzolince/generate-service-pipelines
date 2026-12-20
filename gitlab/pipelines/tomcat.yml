@@ -1,0 +1,31 @@
+# Despliegue del WAR en Tomcat con la API del manager (/manager/text/deploy).
+# Variables del proyecto en GitLab: TOMCAT_USER y TOMCAT_PASSWORD (usuario con el rol manager-script).
+# La base de datos la da Tomcat por JNDI (context.xml del servidor).
+
+deploy_tomcat:
+  extends: .generate_service
+  rules:
+    - if: '$TARGET == "tomcat"'
+  variables:
+    TOMCAT_URL: "http://192.168.1.10:8080"
+  script:
+    - '[ -n "${TOMCAT_USER:-}" ] && [ -n "${TOMCAT_PASSWORD:-}" ] || { echo "Faltan TOMCAT_USER y TOMCAT_PASSWORD en las variables del proyecto"; exit 1; }'
+    - WAR="$WORK/$PROJECTNAME/target/$PROJECTNAME.war"
+    - ls -l "$WAR"
+    - apk add -q --no-cache curl
+
+    # Despliega (o reemplaza) la aplicación en /<proyecto>
+    - |
+      RESP=$(curl -sS --fail-with-body -u "$TOMCAT_USER:$TOMCAT_PASSWORD" -T "$WAR" "$TOMCAT_URL/manager/text/deploy?path=/$PROJECTNAME&update=true")
+      echo "$RESP"
+      case "$RESP" in OK*) ;; *) exit 1 ;; esac
+
+    # Espera a que la API responda
+    - |
+      for i in $(seq 1 36); do
+        if curl -sf "$TOMCAT_URL/$PROJECTNAME/actuator/health" | grep -q '"UP"'; then
+          echo "API arriba en $TOMCAT_URL/$PROJECTNAME/"; exit 0
+        fi
+        sleep 5
+      done
+      echo "La API no respondió en 3 minutos"; exit 1

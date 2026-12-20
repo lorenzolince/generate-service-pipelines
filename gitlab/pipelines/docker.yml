@@ -1,0 +1,34 @@
+# Despliegue en Docker del host del runner (docker compose del proyecto generado).
+# Variables opcionales: DOCKER_PORT (8080), ARTEFACT (BINARY | SRC)
+
+deploy_docker:
+  extends: .generate_service
+  rules:
+    - if: '$TARGET == "docker"'
+  variables:
+    DOCKER_PORT: "8080"
+    ARTEFACT: "BINARY"
+  script:
+    # Opcional: Swagger y GUI de GraphQL encendidos (en el .env generado vienen apagados)
+    - sed -i -e 's/^SPRINGDOC_ENABLED=.*/SPRINGDOC_ENABLED=true/' -e 's/^SPRINGDOC_UI_ENABLED=.*/SPRINGDOC_UI_ENABLED=true/' -e 's/^GRAPHQL_SPQR_GUI_ENABLED=.*/GRAPHQL_SPQR_GUI_ENABLED=true/' "$WORK/$PROJECTNAME/.env"
+
+    # Código fuente: compilar con Maven en un contenedor
+    - |
+      if [ "$ARTEFACT" = "SRC" ]; then
+        docker run --rm -v "$HOST_WORK/$PROJECTNAME":/build -w /build maven:3.9-eclipse-temurin-17 mvn -q -B clean package -DskipTests
+      fi
+    - ls "$WORK/$PROJECTNAME"/target/*.jar
+
+    # runDocker.sh del proyecto: docker compose up -d --build con el .env
+    - cd "$WORK/$PROJECTNAME"
+    - sh runDocker.sh "$DOCKER_PORT"
+
+    # Espera a que la API responda
+    - |
+      for i in $(seq 1 36); do
+        if wget -qO- "http://127.0.0.1:$DOCKER_PORT/actuator/health" | grep -q '"UP"'; then
+          echo "API arriba en el puerto $DOCKER_PORT"; exit 0
+        fi
+        sleep 5
+      done
+      echo "La API no respondió en 3 minutos"; docker compose logs --tail 80; exit 1

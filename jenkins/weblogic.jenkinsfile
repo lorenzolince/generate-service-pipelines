@@ -10,9 +10,9 @@ pipeline {
         // Jenkins en un contenedor que usa el Docker del host: pon la ruta del volumen en el host,
         // por ejemplo "/srv/jenkins_home/workspace/${env.JOB_NAME}".
         HOST_WORKSPACE = "${env.WORKSPACE}"
-        // Servidor de administración de WebLogic (t3). Usuario administrador en la credencial "weblogic-credentials"
-        WEBLOGIC_HOST = "192.168.1.10"
-        WEBLOGIC_PORT = "7001"
+        // Servidor de administración de WebLogic (HTTP). Usuario administrador en la credencial "weblogic-credentials"
+        WEBLOGIC_URL = "http://192.168.1.10:7001"
+        WEBLOGIC_TARGET = "AdminServer"
     }
 
     stages {
@@ -38,76 +38,44 @@ pipeline {
                 }
             }
         }
-        stage("Construct pom") {
+        stage('Deploy WebLogic') {
+            // API REST de administración de WebLogic (activa desde 12.2.1): sin Maven ni plugin, solo curl
             steps {
-                withCredentials([[$class: 'UsernamePasswordMultiBinding', credentialsId: 'weblogic-credentials', usernameVariable: 'USER_SERVER', passwordVariable: 'PASS_SERVER']]) {
-                   dir("${env.PROJECTNAME}/") {
-                    sh "cat > pom.xml << EOF\n" +
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
-                    "<project xmlns=\"http://maven.apache.org/POM/4.0.0\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n" +
-                    "         xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n" +
-                    "    <modelVersion>4.0.0</modelVersion>\n" +
-                    "    <groupId>com.test.app</groupId>\n" +
-                    "    <artifactId>${env.PROJECTNAME}</artifactId>\n" +
-                    "    <version>0.0.1-SNAPSHOT</version>\n" +
-                    "    <packaging>war</packaging>\n" +
-                    "    <parent>\n" +
-                    "        <groupId>org.springframework.boot</groupId>\n" +
-                    "        <artifactId>spring-boot-starter-parent</artifactId>\n" +
-                    "        <version>2.7.18</version>\n" +
-                    "        <relativePath/> \n" +
-                    "    </parent>\n" +
-                    "    <properties>\n" +
-                    "		 <maven.build.skip>true</maven.build.skip>\n" +
-                    "    </properties>\n" +
-                    "    <build>\n" +
-                    "        <finalName>\\\${project.name}</finalName>\n" +
-                    "        <plugins>\n" +
-                    "        <plugin>\n" +
-                    "            <artifactId>maven-war-plugin</artifactId>\n" +
-                    "            <configuration>\n" +
-                    "                <skip>true</skip>\n" +
-                    "            </configuration>\n" +
-                    "        </plugin>\n" +
-                    "        <plugin>\n" +
-                    "                <groupId>com.oracle.weblogic</groupId>\n" +
-                    "                <artifactId>weblogic-maven-plugin</artifactId>\n" +
-                    "                <version>12.2.1-4-0</version>\n" +
-                    "                <configuration>\n" +
-                    "                    <domain>base_domain</domain> <!-- Nombre del dominio de WebLogic -->\n" +
-                    "                    <user>${USER_SERVER}</user> <!-- Usuario de WebLogic -->\n" +
-                    "                    <password>${PASS_SERVER}</password> <!-- Contraseña -->\n" +
-                    "                    <adminurl>t3://${env.WEBLOGIC_HOST}:${env.WEBLOGIC_PORT}</adminurl> <!-- URL del servidor WebLogic -->\n" +
-                    "                    <targets>AdminServer</targets> <!-- Servidor de destino -->\n" +
-                    "                    <source>\\\${project.build.directory}/\\\${project.build.finalName}.\\\${project.packaging}</source>\n" +
-                    "                    <verbose>true</verbose>\n" +
-                    "                    <name>\\\${project.build.finalName}</name>\n" +
-                    "                    <debug>true</debug>\n" +
-                    "                    <remote>true</remote>\n" +
-                    "                    <upload>true</upload>\n" +
-                    "                </configuration>\n" +
-                    "                <executions> \n" +
-                    "                    <execution> \n" +
-                    "                        <phase>install</phase> \n" +
-                    "                        <goals> \n" +
-                    "                            <goal>redeploy</goal> \n" +
-                    "                        </goals> \n" +
-                    "                    </execution> \n" +
-                    "                </executions> \n" +
-                    "            </plugin>\n" +
-                    "        </plugins>\n" +
-                    "    </build>\n" +
-                    "</project>"
-                   }
-                }
+                withCredentials([usernamePassword(credentialsId: 'weblogic-credentials', usernameVariable: 'WL_USER', passwordVariable: 'WL_PASSWORD')]) {
+                    sh '''
+                        set -eu
+                        API="$WEBLOGIC_URL/management/weblogic/latest"
+                        WAR="$PROJECTNAME/target/$PROJECTNAME.war"
+                        ls -l "$WAR"
+                        wl() { curl -sS -u "$WL_USER:$WL_PASSWORD" -H "Accept: application/json" -H "X-Requested-By: jenkins" "$@"; }
 
+                        # Si la aplicación ya existe, la quita (WebLogic abre y activa la sesión de edición solo)
+                        CODE=$(wl -o /dev/null -w "%{http_code}" "$API/edit/appDeployments/$PROJECTNAME")
+                        if [ "$CODE" = "200" ]; then
+                            wl -X DELETE -o /dev/null -w "DELETE %{http_code}\n" "$API/edit/appDeployments/$PROJECTNAME"
+                        fi
+
+                        # Sube el WAR y lo despliega en el servidor destino
+                        CODE=$(wl -o resp.json -w "%{http_code}" -X POST \
+                            -F "model={name: '$PROJECTNAME', targets: [ { identity: [ servers, '$WEBLOGIC_TARGET' ] } ] }" \
+                            -F "sourcePath=@$WAR" "$API/edit/appDeployments")
+                        cat resp.json; echo
+                        [ "$CODE" = "201" ] || { echo "WebLogic respondió $CODE"; exit 1; }
+                    '''
+                }
             }
         }
-        stage("Deploy weblogic") {
+        stage('Health Check') {
             steps {
-                dir("${env.PROJECTNAME}/") {
-                sh "mvn -Dfile.encoding=UTF-8 weblogic:redeploy"
-                }
+                sh '''
+                    for i in $(seq 1 36); do
+                        if curl -sf "$WEBLOGIC_URL/$PROJECTNAME/actuator/health" | grep -q '"UP"'; then
+                            echo "API arriba en $WEBLOGIC_URL/$PROJECTNAME/"; exit 0
+                        fi
+                        sleep 5
+                    done
+                    echo "La API no respondió en 3 minutos"; exit 1
+                '''
             }
         }
     }

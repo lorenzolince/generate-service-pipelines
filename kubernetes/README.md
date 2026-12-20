@@ -1,6 +1,6 @@
 # Kubernetes
 
-Archivos comunes para desplegar una API generada en Kubernetes con Helm. Los usa cualquier pipeline de este repositorio (por ejemplo, [`jenkins/kubernetes.jenkinsfile`](../jenkins/kubernetes.jenkinsfile)).
+Archivos comunes para desplegar una API generada en Kubernetes con Helm. Los usa cualquier pipeline de este repositorio ([`jenkins/kubernetes.jenkinsfile`](../jenkins/kubernetes.jenkinsfile) y [`gitlab/pipelines/kubernetes.yml`](../gitlab/pipelines/kubernetes.yml)).
 
 | Archivo | Qué es |
 |---|---|

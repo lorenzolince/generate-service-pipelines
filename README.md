@@ -9,7 +9,7 @@ Generate Service genera el microservicio y dispara tu pipeline; el pipeline desc
 | Carpeta | Proveedor | Estado |
 |---|---|---|
 | [`jenkins/`](jenkins/) | Jenkins (pipeline declarativo) | Disponible: Docker, Tomcat, WildFly, WebLogic y Kubernetes |
-| `gitlab/` | GitLab CI/CD | Próximamente |
+| [`gitlab/`](gitlab/) | GitLab CI/CD (trigger API) | Disponible: Docker, Tomcat, WildFly, WebLogic y Kubernetes |
 | `azure-devops/` | Azure Pipelines | Próximamente |
 | `bitbucket/` | Bitbucket Pipelines | Próximamente |
 | `github-actions/` | GitHub Actions | Próximamente |
@@ -31,7 +31,7 @@ Pipeline ──(3) compila / construye la imagen / despliega──▶ Docker, se
 ```
 
 1. Al generar con la entrega **CI/CD**, Generate Service llama a la URL de tu pipeline con los parámetros que registraste.
-2. El **primer parámetro** identifica el proyecto generado: Generate Service le pone el valor al disparar el pipeline (lo que escribas al registrarlo se reemplaza). Los demás parámetros se envían tal cual (por ejemplo, el token de tu job).
+2. El **primer parámetro** siempre lleva el proyecto generado y no se puede borrar: ponle el nombre que espera tu pipeline (`project` en Jenkins, `variables[PROJECT]` en GitLab); su valor lo pone Generate Service al disparar el pipeline. Los demás parámetros se envían tal cual (por ejemplo, el token de tu job o del trigger).
 3. El pipeline ejecuta la imagen pública [`lorenzolince/generate-devops`](https://hub.docker.com/r/lorenzolince/generate-devops) con ese valor. La imagen descarga el proyecto, lo compila y lo deja en la carpeta montada en `/app/data`.
 4. El resto del pipeline es tuyo: construir la imagen, publicar el WAR, desplegar con Helm, ejecutar pruebas, etc.
 
@@ -48,11 +48,11 @@ En **Configuraciones → CI/CD** (*Continuous integration*):
 |---|---|
 | Integration name | Nombre con el que lo eliges al generar, por ejemplo `JENKINS_DOCKER` |
 | Application server | `EMBEDDED` (jar autónomo: Docker, Kubernetes), `TOMCAT`, `WILDFLY` o `WEBLOGIC`. La integración solo se ofrece para proyectos con ese servidor |
-| HTTP method | El que acepte tu CI. En Jenkins con token de job: `GET` |
-| Pipeline URL | URL que dispara el pipeline, por ejemplo `https://jenkins.example.com/job/deployment-docker/buildWithParameters` |
+| HTTP method | El que acepte tu CI. Jenkins con token de job: `GET`. GitLab (trigger API): `POST` |
+| Pipeline URL | URL que dispara el pipeline, por ejemplo `https://jenkins.example.com/job/deployment-docker/buildWithParameters` o `https://gitlab.example.com/api/v4/projects/<id>/trigger/pipeline` |
 | Authentication | Sin autenticación, usuario y contraseña (Basic) o token, según tu CI |
-| How parameters are sent | En la URL (query), formulario o JSON |
-| Parameters | Primero el del proyecto (`project`), luego los que pida tu pipeline (`token`, `DOCKER_PORT`, …) |
+| How parameters are sent | En la URL (query), formulario o JSON. GitLab: formulario (form-data) |
+| Parameters | Primero el del proyecto (`project` o `variables[PROJECT]`), luego los que pida tu pipeline (`token`, `ref`, `DOCKER_PORT`, …) |
 | Webhook | Opcional, ver [Quién dispara el pipeline](#quién-dispara-el-pipeline) |
 
 Al generar, elige la entrega **CI/CD** (o **CI/CD + prueba**, **CI/CD + código**) y la integración registrada.
