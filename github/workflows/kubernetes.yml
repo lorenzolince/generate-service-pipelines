@@ -1,0 +1,147 @@
+name: deploy-kubernetes
+
+# Despliegue en Kubernetes: construye la imagen con el Dockerfile del proyecto, la sube al registro
+# y la despliega con el chart mínimo (kubernetes/chart) en el namespace indicado (Service LoadBalancer).
+# El runner descarga el proyecto con generate-devops y usa el Docker del host.
+# Variables del repo:   REGISTRY, K8S_NAMESPACE, K8S_PORT, K8S_HEALTH_URL, API_ENDPOINT_RECEPTION (opcional).
+# Secretos del repo:    REGISTRY_USER, REGISTRY_PASSWORD, KUBECONFIG_B64 (kubeconfig en base64).
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: "PROJECT (lo pone Generate Service: token/base64 del proyecto)"
+        required: true
+  repository_dispatch:
+    types: [kubernetes]
+
+jobs:
+  deploy-kubernetes:
+    runs-on: [self-hosted]   # ajusta las etiquetas a las de tu runner
+    env:
+      API_ENDPOINT_RECEPTION: ${{ vars.API_ENDPOINT_RECEPTION }}
+      REGISTRY: ${{ vars.REGISTRY }}
+      K8S_NAMESPACE: ${{ vars.K8S_NAMESPACE }}
+      K8S_PORT: ${{ vars.K8S_PORT }}
+      # Tipo de Service: LoadBalancer (por defecto), NodePort o ClusterIP
+      K8S_SERVICE_TYPE: ${{ vars.K8S_SERVICE_TYPE }}
+      # URL de health desde el runner, p. ej. http://192.168.1.10:8080 (opcional; si está vacía, basta el rollout)
+      K8S_HEALTH_URL: ${{ vars.K8S_HEALTH_URL }}
+      # Secret de tipo docker-registry ya creado en el namespace (vacío si el registro es público)
+      PULL_SECRET: ${{ vars.PULL_SECRET }}
+      REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+      KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+      # UI_ENABLED=true activa Swagger, GraphiQL y la consola WebSocket (apagadas por defecto en el micro)
+      UI_ENABLED: ${{ vars.UI_ENABLED }}
+    steps:
+      - name: Traer el chart del repo
+        uses: actions/checkout@v4
+
+      - name: Resolver parámetros
+        run: |
+          set -eu
+          if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            PROJECT='${{ github.event.client_payload.PROJECT }}'
+          else
+            PROJECT='${{ github.event.inputs.project }}'
+          fi
+          [ -n "${PROJECT:-}" ] || { echo "Falta PROJECT"; exit 1; }
+          [ -n "${REGISTRY:-}" ] && [ -n "${K8S_NAMESPACE:-}" ] && [ -n "${K8S_PORT:-}" ] || { echo "Faltan variables REGISTRY/K8S_NAMESPACE/K8S_PORT"; exit 1; }
+          [ -n "${REGISTRY_USER:-}" ] && [ -n "${REGISTRY_PASSWORD:-}" ] && [ -n "${KUBECONFIG_B64:-}" ] || { echo "Faltan secretos del registro o el kubeconfig"; exit 1; }
+          printf '%s' "$PROJECT" > "$RUNNER_TEMP/project.txt"
+
+      - name: Descargar el proyecto con generate-devops
+        run: |
+          set -eu
+          WORK="/tmp/gh-runner-work/gs-${{ github.run_id }}"
+          mkdir -p "$WORK"
+          docker pull -q lorenzolince/generate-devops:latest
+          docker run --rm -u 0 -v "$WORK":/app/data \
+            -e PROJECT="$(cat "$RUNNER_TEMP/project.txt")" \
+            ${API_ENDPOINT_RECEPTION:+-e API_ENDPOINT_RECEPTION="$API_ENDPOINT_RECEPTION"} \
+            lorenzolince/generate-devops:latest
+          PROJECTNAME=$(ls -1 "$WORK" | head -n1)
+          [ -n "$PROJECTNAME" ] || { echo "generate-devops no dejó ninguna carpeta"; exit 1; }
+          echo "Proyecto $PROJECTNAME"
+          echo "WORK=$WORK" >> "$GITHUB_ENV"
+          echo "PROJECTNAME=$PROJECTNAME" >> "$GITHUB_ENV"
+
+      - name: Instalar kubectl y helm
+        run: |
+          set -eu
+          # /usr/local/bin está en el filesystem del contenedor (conserva el bit +x);
+          # RUNNER_TEMP está en un bind mount de Windows y no permite ejecutar binarios.
+          if ! command -v kubectl >/dev/null; then
+            curl -sSL -o /usr/local/bin/kubectl https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl
+            chmod +x /usr/local/bin/kubectl
+          fi
+          if ! command -v helm >/dev/null; then
+            curl -sSL https://get.helm.sh/helm-v3.16.0-linux-amd64.tar.gz | tar -xz -C /tmp linux-amd64/helm
+            mv /tmp/linux-amd64/helm /usr/local/bin/helm; chmod +x /usr/local/bin/helm
+          fi
+          kubectl version --client >/dev/null && helm version >/dev/null && echo "kubectl y helm listos"
+
+      - name: Construir y subir la imagen
+        run: |
+          set -eu
+          RELEASE=$(echo "$PROJECTNAME" | tr '[:upper:]' '[:lower:]')
+          IMAGE="$REGISTRY/$RELEASE:${{ github.run_number }}"
+          echo "RELEASE=$RELEASE" >> "$GITHUB_ENV"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          # login al registro en un DOCKER_CONFIG temporal (texto plano, sin credsStore)
+          DC="$RUNNER_TEMP/dockercfg"; mkdir -p "$DC"
+          AUTH=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 -w0)
+          printf '{"auths":{"%s":{"auth":"%s"}}}' "$REGISTRY" "$AUTH" > "$DC/config.json"
+          DOCKER_CONFIG="$DC" docker build -t "$IMAGE" "$WORK/$PROJECTNAME"
+          DOCKER_CONFIG="$DC" docker push "$IMAGE"
+
+      - name: Desplegar con Helm
+        run: |
+          set -eu
+          echo "$KUBECONFIG_B64" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          # valores de entorno desde el .env del proyecto
+          sh kubernetes/env-to-values.sh "$WORK/$PROJECTNAME/.env" > "$RUNNER_TEMP/env-values.yaml"
+          # UI de desarrollo (Swagger, GraphiQL, consola WebSocket): --set tiene precedencia sobre el .env
+          UI_ARGS=""
+          if [ "${UI_ENABLED:-false}" = "true" ]; then
+            UI_ARGS="--set env.SPRINGDOC_UI_ENABLED=true --set env.SPRINGDOC_ENABLED=true --set env.GRAPHQL_SPQR_GUI_ENABLED=true --set env.TEST_WEBSOCKET_UI_ENABLED=true"
+          fi
+          # Secret de pull solo si lo definiste (registro privado)
+          PULL_ARGS=""
+          [ -n "${PULL_SECRET:-}" ] && PULL_ARGS="--set imagePullSecret=$PULL_SECRET"
+          helm upgrade --install "$RELEASE" kubernetes/chart \
+            -n "$K8S_NAMESPACE" --create-namespace \
+            --set image.repository="$REGISTRY/$RELEASE" \
+            --set image.tag="${{ github.run_number }}" \
+            $PULL_ARGS \
+            --set containerPort=8080 \
+            --set service.type="${K8S_SERVICE_TYPE:-LoadBalancer}" \
+            --set service.port="$K8S_PORT" \
+            $UI_ARGS \
+            -f "$RUNNER_TEMP/env-values.yaml" \
+            --wait --timeout 4m
+          kubectl -n "$K8S_NAMESPACE" rollout status deploy/"$RELEASE" --timeout=180s
+
+      - name: Esperar el health
+        run: |
+          set -eu
+          # Opcional: solo si definiste K8S_HEALTH_URL (el rollout ya confirmó que los pods están listos).
+          if [ -z "${K8S_HEALTH_URL:-}" ]; then
+            echo "K8S_HEALTH_URL no definida; se omite el health externo (el rollout ya pasó)."; exit 0
+          fi
+          URL="$K8S_HEALTH_URL"
+          for i in $(seq 1 36); do
+            if curl -sf "$URL/actuator/health" | grep -q '"UP"'; then
+              echo "API arriba en $URL/"; exit 0
+            fi
+            sleep 5
+          done
+          echo "La API no respondió en 3 minutos"
+          export KUBECONFIG="$RUNNER_TEMP/kubeconfig"
+          kubectl -n "$K8S_NAMESPACE" get pods,svc || true
+          exit 1
+
+      - name: Limpiar
+        if: always()
+        run: rm -rf "/tmp/gh-runner-work/gs-${{ github.run_id }}" || true

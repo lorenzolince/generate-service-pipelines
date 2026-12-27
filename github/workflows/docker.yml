@@ -1,0 +1,92 @@
+name: deploy-docker
+
+# Despliegue en Docker del host del runner (self-hosted).
+# Disparo: manual (workflow_dispatch) o desde la plataforma (repository_dispatch type=docker).
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: "PROJECT (lo pone Generate Service: token/base64 del proyecto)"
+        required: true
+      docker_port:
+        description: "Puerto de publicación"
+        required: false
+        default: "8083"
+      artefact:
+        description: "BINARY o SRC"
+        required: false
+        default: "BINARY"
+  repository_dispatch:
+    types: [docker]
+
+jobs:
+  deploy-docker:
+    runs-on: [self-hosted]   # ajusta las etiquetas a las de tu runner
+    env:
+      API_ENDPOINT_RECEPTION: ${{ vars.API_ENDPOINT_RECEPTION }}
+    steps:
+      - name: Resolver parámetros
+        id: p
+        run: |
+          set -eu
+          if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            PROJECT='${{ github.event.client_payload.PROJECT }}'
+            DOCKER_PORT='${{ github.event.client_payload.DOCKER_PORT }}'
+            ARTEFACT='${{ github.event.client_payload.ARTEFACT }}'
+          else
+            PROJECT='${{ github.event.inputs.project }}'
+            DOCKER_PORT='${{ github.event.inputs.docker_port }}'
+            ARTEFACT='${{ github.event.inputs.artefact }}'
+          fi
+          [ -n "${DOCKER_PORT:-}" ] || DOCKER_PORT=8083
+          [ -n "${ARTEFACT:-}" ] || ARTEFACT=BINARY
+          [ -n "${PROJECT:-}" ] || { echo "Falta PROJECT"; exit 1; }
+          # PROJECT puede ser un token: no se escribe en el log
+          printf '%s' "$PROJECT" > "$RUNNER_TEMP/project.txt"
+          echo "docker_port=$DOCKER_PORT" >> "$GITHUB_OUTPUT"
+          echo "artefact=$ARTEFACT" >> "$GITHUB_OUTPUT"
+
+      - name: Descargar el proyecto con generate-devops
+        run: |
+          set -eu
+          WORK="/tmp/gh-runner-work/gs-${{ github.run_id }}"
+          mkdir -p "$WORK"
+          docker pull -q lorenzolince/generate-devops:latest
+          docker run --rm -u 0 -v "$WORK":/app/data \
+            -e PROJECT="$(cat "$RUNNER_TEMP/project.txt")" \
+            ${API_ENDPOINT_RECEPTION:+-e API_ENDPOINT_RECEPTION="$API_ENDPOINT_RECEPTION"} \
+            lorenzolince/generate-devops:latest
+          PROJECTNAME=$(ls -1 "$WORK" | head -n1)
+          [ -n "$PROJECTNAME" ] || { echo "generate-devops no dejó ninguna carpeta"; exit 1; }
+          echo "Proyecto $PROJECTNAME"
+          echo "WORK=$WORK" >> "$GITHUB_ENV"
+          echo "PROJECTNAME=$PROJECTNAME" >> "$GITHUB_ENV"
+
+      - name: Compilar (si SRC) y levantar en Docker
+        run: |
+          set -eu
+          DOCKER_PORT='${{ steps.p.outputs.docker_port }}'
+          ARTEFACT='${{ steps.p.outputs.artefact }}'
+          cd "$WORK/$PROJECTNAME"
+          sed -i -e 's/^SPRINGDOC_ENABLED=.*/SPRINGDOC_ENABLED=true/' \
+                 -e 's/^SPRINGDOC_UI_ENABLED=.*/SPRINGDOC_UI_ENABLED=true/' \
+                 -e 's/^GRAPHQL_SPQR_GUI_ENABLED=.*/GRAPHQL_SPQR_GUI_ENABLED=true/' .env || true
+          if [ "$ARTEFACT" = "SRC" ]; then
+            docker run --rm -v "$WORK/$PROJECTNAME":/build -w /build maven:3.9-eclipse-temurin-17 mvn -q -B clean package -DskipTests
+          fi
+          ls target/*.jar
+          sh runDocker.sh "$DOCKER_PORT"
+          # Host del health check. 127.0.0.1 sirve en un runner normal; si el runner corre en contenedor
+          # y publica el micro en el host (Docker Desktop), define la variable HEALTH_HOST=host.docker.internal.
+          HEALTH_HOST='${{ vars.HEALTH_HOST || '127.0.0.1' }}'
+          for i in $(seq 1 36); do
+            if wget -qO- "http://$HEALTH_HOST:$DOCKER_PORT/actuator/health" 2>/dev/null | grep -q '"UP"'; then
+              echo "API arriba en $HEALTH_HOST:$DOCKER_PORT"; exit 0
+            fi
+            sleep 5
+          done
+          echo "La API no respondió en 3 minutos"; docker compose logs --tail 80 || true; exit 1
+
+      - name: Limpiar
+        if: always()
+        run: rm -rf "/tmp/gh-runner-work/gs-${{ github.run_id }}" || true
