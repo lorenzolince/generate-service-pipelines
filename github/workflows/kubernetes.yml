@@ -3,7 +3,7 @@ name: deploy-kubernetes
 # Despliegue en Kubernetes: construye la imagen con el Dockerfile del proyecto, la sube al registro
 # y la despliega con el chart mínimo (kubernetes/chart) en el namespace indicado (Service LoadBalancer).
 # El runner descarga el proyecto con generate-devops y usa el Docker del host.
-# Variables del repo:   REGISTRY, K8S_NAMESPACE, K8S_PORT, K8S_HEALTH_URL, API_ENDPOINT_RECEPTION (opcional).
+# Variables del repo:   REGISTRY, K8S_NAMESPACE, K8S_PORT, K8S_HEALTH_URL.
 # Secretos del repo:    REGISTRY_USER, REGISTRY_PASSWORD, KUBECONFIG_B64 (kubeconfig en base64).
 on:
   workflow_dispatch:
@@ -18,7 +18,6 @@ jobs:
   deploy-kubernetes:
     runs-on: [self-hosted]   # ajusta las etiquetas a las de tu runner
     env:
-      API_ENDPOINT_RECEPTION: ${{ vars.API_ENDPOINT_RECEPTION }}
       REGISTRY: ${{ vars.REGISTRY }}
       K8S_NAMESPACE: ${{ vars.K8S_NAMESPACE }}
       K8S_PORT: ${{ vars.K8S_PORT }}
@@ -58,7 +57,6 @@ jobs:
           docker pull -q lorenzolince/generate-devops:latest
           docker run --rm -u 0 -v "$WORK":/app/data \
             -e PROJECT="$(cat "$RUNNER_TEMP/project.txt")" \
-            ${API_ENDPOINT_RECEPTION:+-e API_ENDPOINT_RECEPTION="$API_ENDPOINT_RECEPTION"} \
             lorenzolince/generate-devops:latest
           PROJECTNAME=$(ls -1 "$WORK" | head -n1)
           [ -n "$PROJECTNAME" ] || { echo "generate-devops no dejó ninguna carpeta"; exit 1; }

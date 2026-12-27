@@ -13,7 +13,7 @@
     - HOST_WORK="$HOST_BASE/$CI_PIPELINE_ID"
     - mkdir -p "$WORK"
     - docker pull -q lorenzolince/generate-devops:latest
-    - docker run --rm -u 0 -v "$HOST_WORK":/app/data -e "PROJECT=$PROJECT" ${API_ENDPOINT_RECEPTION:+-e "API_ENDPOINT_RECEPTION=$API_ENDPOINT_RECEPTION"} lorenzolince/generate-devops:latest
+    - docker run --rm -u 0 -v "$HOST_WORK":/app/data -e "PROJECT=$PROJECT" lorenzolince/generate-devops:latest
     - PROJECTNAME=$(ls -1 "$WORK" | head -n 1)
     - '[ -n "$PROJECTNAME" ] || { echo "generate-devops no dejó ninguna carpeta"; exit 1; }'
     - echo "Proyecto $PROJECTNAME"

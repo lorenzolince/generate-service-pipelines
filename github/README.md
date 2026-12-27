@@ -37,7 +37,6 @@ Cada destino que expone HTTP comprueba al final que `/actuator/health` responda 
 
    | Variable | Para | Ejemplo |
    |---|---|---|
-   | `API_ENDPOINT_RECEPTION` | Todos (opcional) | Solo para ambientes distintos de producción |
    | `TOMCAT_URL` | Tomcat | `http://tomcat.example.com:8080` |
    | `WILDFLY_MANAGEMENT`, `WILDFLY_URL` | WildFly | `http://wildfly.example.com:9990/management`, `http://wildfly.example.com:8080` |
    | `WEBLOGIC_URL`, `WEBLOGIC_TARGET` | WebLogic | `http://weblogic.example.com:7001`, `AdminServer` |

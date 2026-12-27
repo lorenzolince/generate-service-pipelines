@@ -1,0 +1,112 @@
+# Pipeline de prueba: despliegue en Kubernetes. Construye la imagen con el Dockerfile del proyecto,
+# la sube al registro y la despliega con el chart minimo (kubernetes/chart). Service LoadBalancer.
+trigger: none
+pr: none
+
+parameters:
+  - name: PROJECT
+    displayName: "PROJECT (lo pone Generate Service: base64 de id,token)"
+    type: string
+    default: ''
+
+pool:
+  name: Default
+
+variables:
+  WORK: /tmp/azp-work/gs-$(Build.BuildId)
+
+steps:
+  - checkout: self   # para el chart kubernetes/
+
+  - script: |
+      set -eu
+      PROJECT='${{ parameters.PROJECT }}'
+      [ -n "$PROJECT" ] || { echo "Falta PROJECT"; exit 1; }
+      [ -n "${REGISTRY:-}" ] && [ -n "${K8S_NAMESPACE:-}" ] && [ -n "${K8S_PORT:-}" ] || { echo "Faltan REGISTRY/K8S_NAMESPACE/K8S_PORT"; exit 1; }
+      [ -n "${REGISTRY_USER:-}" ] && [ -n "${REGISTRY_PASSWORD:-}" ] && [ -n "${KUBECONFIG_B64:-}" ] || { echo "Faltan secretos del registro o el kubeconfig"; exit 1; }
+      mkdir -p "$WORK"; printf '%s' "$PROJECT" > "$WORK/.project"
+      docker pull -q lorenzolince/generate-devops:latest
+      docker run --rm -u 0 -v "$WORK":/app/data \
+        -e PROJECT="$(cat "$WORK/.project")" \
+        lorenzolince/generate-devops:latest
+      rm -f "$WORK/.project"
+      PROJECTNAME=$(ls -1 "$WORK" | head -n1)
+      [ -n "$PROJECTNAME" ] || { echo "generate-devops no dejo carpeta"; exit 1; }
+      echo "Proyecto $PROJECTNAME"
+      echo "##vso[task.setvariable variable=PROJECTNAME]$PROJECTNAME"
+    displayName: 'Descargar el proyecto (generate-devops)'
+    env:
+      REGISTRY: $(REGISTRY)
+      K8S_NAMESPACE: $(K8S_NAMESPACE)
+      K8S_PORT: $(K8S_PORT)
+      REGISTRY_USER: $(REGISTRY_USER)
+      REGISTRY_PASSWORD: $(REGISTRY_PASSWORD)
+      KUBECONFIG_B64: $(KUBECONFIG_B64)
+
+  - script: |
+      set -eu
+      RELEASE=$(echo "$(PROJECTNAME)" | tr '[:upper:]' '[:lower:]')
+      IMAGE="$REGISTRY/$RELEASE:$(Build.BuildId)"
+      echo "##vso[task.setvariable variable=RELEASE]$RELEASE"
+      DC="$WORK/dockercfg"; mkdir -p "$DC"
+      AUTH=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 -w0)
+      printf '{"auths":{"%s":{"auth":"%s"}}}' "$REGISTRY" "$AUTH" > "$DC/config.json"
+      DOCKER_CONFIG="$DC" docker build -t "$IMAGE" "$WORK/$(PROJECTNAME)"
+      DOCKER_CONFIG="$DC" docker push "$IMAGE"
+      echo "Imagen $IMAGE publicada"
+    displayName: 'Construir y subir la imagen'
+    env:
+      REGISTRY: $(REGISTRY)
+      REGISTRY_USER: $(REGISTRY_USER)
+      REGISTRY_PASSWORD: $(REGISTRY_PASSWORD)
+
+  - script: |
+      set -eu
+      echo "$KUBECONFIG_B64" | base64 -d > "$WORK/kubeconfig"
+      export KUBECONFIG="$WORK/kubeconfig"
+      sh kubernetes/env-to-values.sh "$WORK/$(PROJECTNAME)/.env" > "$WORK/env-values.yaml"
+      UI_ARGS=""
+      if [ "${UI_ENABLED:-false}" = "true" ]; then
+        UI_ARGS="--set env.SPRINGDOC_UI_ENABLED=true --set env.SPRINGDOC_ENABLED=true --set env.GRAPHQL_SPQR_GUI_ENABLED=true --set env.TEST_WEBSOCKET_UI_ENABLED=true"
+      fi
+      PULL_ARGS=""
+      [ -n "${PULL_SECRET:-}" ] && PULL_ARGS="--set imagePullSecret=$PULL_SECRET"
+      helm upgrade --install "$(RELEASE)" kubernetes/chart \
+        -n "$K8S_NAMESPACE" --create-namespace \
+        --set image.repository="$REGISTRY/$(RELEASE)" \
+        --set image.tag="$(Build.BuildId)" \
+        $PULL_ARGS \
+        --set containerPort=8080 \
+        --set service.type="${K8S_SERVICE_TYPE:-LoadBalancer}" \
+        --set service.port="$K8S_PORT" \
+        $UI_ARGS \
+        -f "$WORK/env-values.yaml" \
+        --wait --timeout 4m
+      kubectl -n "$K8S_NAMESPACE" rollout status deploy/"$(RELEASE)" --timeout=180s
+      echo "Desplegado $(RELEASE) en $K8S_NAMESPACE"
+    displayName: 'Desplegar con Helm'
+    env:
+      REGISTRY: $(REGISTRY)
+      K8S_NAMESPACE: $(K8S_NAMESPACE)
+      K8S_PORT: $(K8S_PORT)
+      K8S_SERVICE_TYPE: $(K8S_SERVICE_TYPE)
+      PULL_SECRET: $(PULL_SECRET)
+      UI_ENABLED: $(UI_ENABLED)
+      KUBECONFIG_B64: $(KUBECONFIG_B64)
+
+  - script: |
+      set -eu
+      [ -n "${K8S_HEALTH_URL:-}" ] || { echo "K8S_HEALTH_URL no definida; basta el rollout"; exit 0; }
+      for i in $(seq 1 36); do
+        code=$(curl -s -o /tmp/h.txt -w '%{http_code}' "$K8S_HEALTH_URL/actuator/health" 2>/dev/null || echo 000)
+        if grep -q UP /tmp/h.txt 2>/dev/null; then echo "API arriba en $K8S_HEALTH_URL/"; exit 0; fi
+        echo "intento $i: HTTP $code"; sleep 5
+      done
+      echo "La API no respondio UP en 3 min (ultimo cuerpo:)"; cat /tmp/h.txt 2>/dev/null; exit 1
+    displayName: 'Verificar health'
+    env:
+      K8S_HEALTH_URL: $(K8S_HEALTH_URL)
+
+  - script: rm -rf "$WORK" || true
+    displayName: 'Limpiar'
+    condition: always()

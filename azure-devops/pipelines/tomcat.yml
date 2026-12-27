@@ -1,0 +1,74 @@
+# Pipeline de prueba: despliegue del WAR en Tomcat con la API del manager (/manager/text/deploy).
+# El agente descarga el proyecto con generate-devops y sube el WAR al Tomcat. La BD la da Tomcat por JNDI.
+trigger: none
+pr: none
+
+parameters:
+  - name: PROJECT
+    displayName: "PROJECT (lo pone Generate Service: base64 de id,token)"
+    type: string
+    default: ''
+
+pool:
+  name: Default
+
+variables:
+  WORK: /tmp/azp-work/gs-$(Build.BuildId)
+
+steps:
+  - checkout: none
+
+  - script: |
+      set -eu
+      PROJECT='${{ parameters.PROJECT }}'
+      [ -n "$PROJECT" ] || { echo "Falta PROJECT"; exit 1; }
+      [ -n "${TOMCAT_URL:-}" ] || { echo "Falta TOMCAT_URL"; exit 1; }
+      [ -n "${TOMCAT_USER:-}" ] && [ -n "${TOMCAT_PASSWORD:-}" ] || { echo "Faltan TOMCAT_USER/TOMCAT_PASSWORD"; exit 1; }
+      mkdir -p "$WORK"; printf '%s' "$PROJECT" > "$WORK/.project"
+      docker pull -q lorenzolince/generate-devops:latest
+      docker run --rm -u 0 -v "$WORK":/app/data \
+        -e PROJECT="$(cat "$WORK/.project")" \
+        lorenzolince/generate-devops:latest
+      rm -f "$WORK/.project"
+      PROJECTNAME=$(ls -1 "$WORK" | head -n1)
+      [ -n "$PROJECTNAME" ] || { echo "generate-devops no dejo carpeta"; exit 1; }
+      echo "Proyecto $PROJECTNAME"
+      echo "##vso[task.setvariable variable=PROJECTNAME]$PROJECTNAME"
+    displayName: 'Descargar el proyecto (generate-devops)'
+    env:
+      TOMCAT_URL: $(TOMCAT_URL)
+      TOMCAT_USER: $(TOMCAT_USER)
+      TOMCAT_PASSWORD: $(TOMCAT_PASSWORD)
+
+  - script: |
+      set -eu
+      P="$(PROJECTNAME)"
+      WAR="$WORK/$P/target/$P.war"
+      ls -l "$WAR"
+      RESP=$(curl -sS --fail-with-body -u "$TOMCAT_USER:$TOMCAT_PASSWORD" \
+             -T "$WAR" "$TOMCAT_URL/manager/text/deploy?path=/$P&update=true")
+      echo "$RESP"
+      case "$RESP" in OK*) ;; *) echo "El manager no devolvio OK"; exit 1 ;; esac
+      echo "WAR desplegado en Tomcat: /$P"
+    displayName: 'Desplegar el WAR'
+    env:
+      TOMCAT_URL: $(TOMCAT_URL)
+      TOMCAT_USER: $(TOMCAT_USER)
+      TOMCAT_PASSWORD: $(TOMCAT_PASSWORD)
+
+  - script: |
+      set -eu
+      P="$(PROJECTNAME)"
+      for i in $(seq 1 36); do
+        code=$(curl -s -o /tmp/h.txt -w '%{http_code}' "$TOMCAT_URL/$P/actuator/health" 2>/dev/null || echo 000)
+        if grep -q UP /tmp/h.txt 2>/dev/null; then echo "API arriba en $TOMCAT_URL/$P/"; exit 0; fi
+        echo "intento $i: HTTP $code"; sleep 5
+      done
+      echo "La API no respondio UP en 3 min (ultimo cuerpo:)"; cat /tmp/h.txt 2>/dev/null; exit 1
+    displayName: 'Verificar health'
+    env:
+      TOMCAT_URL: $(TOMCAT_URL)
+
+  - script: rm -rf "$WORK" || true
+    displayName: 'Limpiar'
+    condition: always()

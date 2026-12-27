@@ -1,0 +1,75 @@
+# Pipeline de prueba: despliegue en Docker del host del agente self-hosted.
+# Disparo: manual, o desde la plataforma Generate Service (REST API con templateParameters).
+trigger: none
+pr: none
+
+parameters:
+  - name: PROJECT
+    displayName: "PROJECT (lo pone Generate Service: base64 de id,token)"
+    type: string
+    default: ''
+  - name: DOCKER_PORT
+    type: string
+    default: '8083'
+  - name: ARTEFACT
+    type: string
+    default: 'BINARY'
+
+pool:
+  name: Default
+
+variables:
+  WORK: /tmp/azp-work/gs-$(Build.BuildId)
+
+steps:
+  - checkout: none
+
+  - script: |
+      set -eu
+      PROJECT='${{ parameters.PROJECT }}'
+      [ -n "$PROJECT" ] || { echo "Falta PROJECT"; exit 1; }
+      mkdir -p "$WORK"; printf '%s' "$PROJECT" > "$WORK/.project"
+      docker pull -q lorenzolince/generate-devops:latest
+      docker run --rm -u 0 -v "$WORK":/app/data \
+        -e PROJECT="$(cat "$WORK/.project")" \
+        lorenzolince/generate-devops:latest
+      rm -f "$WORK/.project"
+      PROJECTNAME=$(ls -1 "$WORK" | head -n1)
+      [ -n "$PROJECTNAME" ] || { echo "generate-devops no dejo carpeta"; exit 1; }
+      echo "Proyecto $PROJECTNAME"
+      echo "##vso[task.setvariable variable=PROJECTNAME]$PROJECTNAME"
+    displayName: 'Descargar el proyecto (generate-devops)'
+    env:
+
+  - script: |
+      set -eu
+      cd "$WORK/$(PROJECTNAME)"
+      sed -i -e 's/^SPRINGDOC_ENABLED=.*/SPRINGDOC_ENABLED=true/' \
+             -e 's/^SPRINGDOC_UI_ENABLED=.*/SPRINGDOC_UI_ENABLED=true/' \
+             -e 's/^GRAPHQL_SPQR_GUI_ENABLED=.*/GRAPHQL_SPQR_GUI_ENABLED=true/' .env || true
+      if [ "${{ parameters.ARTEFACT }}" = "SRC" ]; then
+        docker run --rm -v "$WORK/$(PROJECTNAME)":/build -w /build maven:3.9-eclipse-temurin-17 mvn -q -B clean package -DskipTests
+      fi
+      ls target/*.jar
+      sh runDocker.sh '${{ parameters.DOCKER_PORT }}'
+      docker compose ps
+      echo "Contenedor levantado en el puerto ${{ parameters.DOCKER_PORT }}"
+    displayName: 'Levantar en Docker'
+
+  - script: |
+      set -eu
+      HH="${HEALTH_HOST:-host.docker.internal}"
+      for i in $(seq 1 36); do
+        code=$(curl -s -o /tmp/h.txt -w '%{http_code}' "http://$HH:${{ parameters.DOCKER_PORT }}/actuator/health" 2>/dev/null || echo 000)
+        if grep -q UP /tmp/h.txt 2>/dev/null; then echo "API arriba en $HH:${{ parameters.DOCKER_PORT }}"; exit 0; fi
+        echo "intento $i: HTTP $code"; sleep 5
+      done
+      echo "La API no respondio UP en 3 min (ultimo cuerpo:)"; cat /tmp/h.txt 2>/dev/null
+      docker compose logs --tail 60 || true; exit 1
+    displayName: 'Verificar health'
+    env:
+      HEALTH_HOST: $(HEALTH_HOST)
+
+  - script: rm -rf "$WORK" || true
+    displayName: 'Limpiar'
+    condition: always()

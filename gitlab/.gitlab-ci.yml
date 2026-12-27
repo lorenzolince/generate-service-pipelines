@@ -22,7 +22,6 @@ variables:
   HOST_BASE: "/srv/gitlab-runner/data/generate-service"
   JOB_BASE: "/shared/generate-service"
   # Solo si usas un ambiente distinto de producción:
-  # API_ENDPOINT_RECEPTION: "https://..."
 
 include:
   - local: pipelines/common.yml

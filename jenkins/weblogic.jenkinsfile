@@ -23,7 +23,6 @@ pipeline {
                 sh 'docker pull lorenzolince/generate-devops:latest'
                 // "project" lo envía Generate Service; generate-devops descarga y compila el proyecto.
                 // Opcional: -v "$HOME/.m2":/app/.m2 para reutilizar la caché de Maven.
-                // Solo si usas un ambiente distinto de producción: -e "API_ENDPOINT_RECEPTION=https://..."
                 sh 'docker run --rm -v "$HOST_WORKSPACE":/app/data -e "PROJECT=$project" lorenzolince/generate-devops:latest'
             }
         }
