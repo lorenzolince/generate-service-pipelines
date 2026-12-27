@@ -22,6 +22,18 @@ Archivos comunes a todos los proveedores:
 
 Cualquier otro proveedor sirve si cumple lo que describe [Qué debe hacer un pipeline](#qué-debe-hacer-un-pipeline).
 
+## En acción
+
+Los cinco destinos (Docker, Tomcat, WildFly, WebLogic y Kubernetes) desplegados con cada proveedor:
+
+| Jenkins | GitLab CI/CD |
+|---|---|
+| [![Jenkins](docs/img/jenkins.png)](docs/img/jenkins.png) | [![GitLab](docs/img/gitlab.png)](docs/img/gitlab.png) |
+
+| GitHub Actions | Azure Pipelines |
+|---|---|
+| [![GitHub Actions](docs/img/github-actions.png)](docs/img/github-actions.png) | [![Azure DevOps](docs/img/azure-devops.png)](docs/img/azure-devops.png) |
+
 ## Cómo funciona
 
 ```
