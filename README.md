@@ -12,7 +12,7 @@ Generate Service genera el microservicio y dispara tu pipeline; el pipeline desc
 | [`gitlab/`](gitlab/) | GitLab CI/CD (trigger API) | Disponible: Docker, Tomcat, WildFly, WebLogic y Kubernetes |
 | [`github/`](github/) | GitHub Actions (`repository_dispatch`) | Disponible: Docker, Tomcat, WildFly, WebLogic y Kubernetes |
 | [`azure-devops/`](azure-devops/) | Azure Pipelines (REST runs API) | Disponible: Docker, Tomcat, WildFly, WebLogic y Kubernetes |
-| `bitbucket/` | Bitbucket Pipelines | Próximamente |
+| [`bitbucket/`](bitbucket/) | Bitbucket Pipelines (REST API) | Disponible: Docker, Tomcat, WildFly, WebLogic y Kubernetes |
 
 Archivos comunes a todos los proveedores:
 
@@ -34,6 +34,10 @@ Los cinco destinos (Docker, Tomcat, WildFly, WebLogic y Kubernetes) desplegados 
 |---|---|
 | [![GitHub Actions](docs/img/github-actions.png)](docs/img/github-actions.png) | [![Azure DevOps](docs/img/azure-devops.png)](docs/img/azure-devops.png) |
 
+| Bitbucket Pipelines | |
+|---|---|
+| [![Bitbucket](docs/img/bitbucket.png)](docs/img/bitbucket.png) | |
+
 ## Cómo funciona
 
 ```
@@ -43,7 +47,7 @@ Pipeline ──(3) compila / construye la imagen / despliega──▶ Docker, se
 ```
 
 1. Al generar con la entrega **CI/CD**, Generate Service llama a la URL de tu pipeline con los parámetros que registraste.
-2. El **primer parámetro** siempre lleva el proyecto generado y no se puede borrar: ponle el nombre que espera tu pipeline (`project` en Jenkins, `variables[PROJECT]` en GitLab); su valor lo pone Generate Service al disparar el pipeline. Los demás parámetros se envían tal cual (por ejemplo, el token de tu job o del trigger). En proveedores que esperan el cuerpo **anidado** (GitHub Actions con `repository_dispatch`, Azure DevOps, Bitbucket), en vez del primer parámetro se usa una **plantilla JSON** con el marcador `{{PROJECT}}` donde va el proyecto; ver [`github/`](github/) y [`azure-devops/`](azure-devops/).
+2. El **primer parámetro** siempre lleva el proyecto generado y no se puede borrar: ponle el nombre que espera tu pipeline (`project` en Jenkins, `variables[PROJECT]` en GitLab); su valor lo pone Generate Service al disparar el pipeline. Los demás parámetros se envían tal cual (por ejemplo, el token de tu job o del trigger). En proveedores que esperan el cuerpo **anidado** (GitHub Actions con `repository_dispatch`, Azure DevOps, Bitbucket), en vez del primer parámetro se usa una **plantilla JSON** con el marcador `{{PROJECT}}` donde va el proyecto; ver [`github/`](github/), [`azure-devops/`](azure-devops/) y [`bitbucket/`](bitbucket/).
 3. El pipeline ejecuta la imagen pública [`lorenzolince/generate-devops`](https://hub.docker.com/r/lorenzolince/generate-devops) con ese valor. La imagen descarga el proyecto, lo compila y lo deja en la carpeta montada en `/app/data`.
 4. El resto del pipeline es tuyo: construir la imagen, publicar el WAR, desplegar con Helm, ejecutar pruebas, etc.
 

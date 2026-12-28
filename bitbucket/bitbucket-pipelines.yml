@@ -1,0 +1,168 @@
+# Pipelines de ejemplo de Generate Service CI/CD para Bitbucket Cloud.
+# Un pipeline "custom" por destino: docker, tomcat, wildfly, weblogic, kubernetes.
+# Corren en un runner self-hosted Linux Shell (labels: self.hosted, linux.shell) con el Docker del host.
+# Cada pipeline descarga el proyecto ya compilado con la imagen lorenzolince/generate-devops y lo despliega.
+# Variables y secretos se definen en: Repository settings -> Pipelines -> Repository variables.
+pipelines:
+  custom:
+    docker:
+      - variables:
+          - name: PROJECT
+          - name: DOCKER_PORT
+            default: "8083"
+          - name: ARTEFACT
+            default: "BINARY"
+      - step:
+          name: Desplegar en Docker y verificar health
+          runs-on: [self.hosted, linux.shell]
+          script:
+            - if [ -S /var/run/docker.sock ]; then export DOCKER_HOST=unix:///var/run/docker.sock; fi
+            - export WORK="$BITBUCKET_CLONE_DIR/gs-work"
+            - rm -rf "$WORK"; mkdir -p "$WORK"
+            - echo ">> Descargando el proyecto con generate-devops"
+            - docker run --rm -v "$WORK:/app/data" -e "PROJECT=$PROJECT" lorenzolince/generate-devops:latest
+            - PROJ_DIR=$(ls -d "$WORK"/*/ | head -1)
+            - cd "$PROJ_DIR"
+            - |
+              if [ "${UI_ENABLED:-false}" = "true" ]; then
+                for V in SPRINGDOC_UI_ENABLED SPRINGDOC_ENABLED GRAPHQL_SPQR_GUI_ENABLED TEST_WEBSOCKET_UI_ENABLED; do
+                  if grep -q "^$V=" .env; then sed -i "s|^$V=.*|$V=true|" .env; else echo "$V=true" >> .env; fi
+                done
+              fi
+            - echo ">> Levantando en Docker (puerto $DOCKER_PORT)"
+            - sh runDocker.sh "$DOCKER_PORT"
+            - HHOST="${HEALTH_HOST:-localhost}"
+            - CODE=""
+            - for i in $(seq 1 30); do CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://$HHOST:$DOCKER_PORT/actuator/health" || true); echo "health intento $i -> HTTP $CODE"; [ "$CODE" = "200" ] && break; sleep 5; done
+            - test "$CODE" = "200" && echo ">> Health OK" || { echo ">> Health FALLO (HTTP $CODE)"; exit 1; }
+    tomcat:
+      - variables:
+          - name: PROJECT
+      - step:
+          name: Desplegar WAR en Tomcat y verificar health
+          runs-on: [self.hosted, linux.shell]
+          script:
+            - if [ -S /var/run/docker.sock ]; then export DOCKER_HOST=unix:///var/run/docker.sock; fi
+            - export WORK="$BITBUCKET_CLONE_DIR/gs-work"
+            - rm -rf "$WORK"; mkdir -p "$WORK"
+            - echo ">> Descargando el proyecto (WAR) con generate-devops"
+            - docker run --rm -v "$WORK:/app/data" -e "PROJECT=$PROJECT" lorenzolince/generate-devops:latest
+            - WAR=$(find "$WORK" -name "*.war" | head -1)
+            - PROJNAME=$(basename "$WAR" .war)
+            - echo ">> Desplegando $PROJNAME en Tomcat"
+            - 'curl -sf -u "$TOMCAT_USER:$TOMCAT_PASSWORD" -T "$WAR" "$TOMCAT_URL/manager/text/deploy?path=/$PROJNAME&update=true"'
+            - CODE=""
+            - for i in $(seq 1 30); do CODE=$(curl -s -o /dev/null -w "%{http_code}" "$TOMCAT_URL/$PROJNAME/actuator/health" || true); echo "health intento $i -> HTTP $CODE"; [ "$CODE" = "200" ] && break; sleep 5; done
+            - test "$CODE" = "200" && echo ">> Health OK" || { echo ">> Health FALLO (HTTP $CODE)"; exit 1; }
+    wildfly:
+      - variables:
+          - name: PROJECT
+      - step:
+          name: Desplegar WAR en WildFly y verificar health
+          runs-on: [self.hosted, linux.shell]
+          script:
+            - if [ -S /var/run/docker.sock ]; then export DOCKER_HOST=unix:///var/run/docker.sock; fi
+            - export WORK="$BITBUCKET_CLONE_DIR/gs-work"
+            - rm -rf "$WORK"; mkdir -p "$WORK"
+            - echo ">> Descargando el proyecto (WAR) con generate-devops"
+            - docker run --rm -v "$WORK:/app/data" -e "PROJECT=$PROJECT" lorenzolince/generate-devops:latest
+            - WAR=$(find "$WORK" -name "*.war" | head -1)
+            - P=$(basename "$WAR" .war)
+            - |
+              mgmt() { curl -sS --digest -u "$WILDFLY_USER:$WILDFLY_PASSWORD" "$@"; }
+              echo ">> Subiendo $P.war a WildFly"
+              RESP=$(mgmt -F "file=@$WAR" "$WILDFLY_MANAGEMENT/add-content")
+              HASH=$(echo "$RESP" | sed -n 's/.*"BYTES_VALUE" *: *"\([^"]*\)".*/\1/p')
+              [ -n "$HASH" ] || { echo "WildFly no acepto el WAR: $RESP"; exit 1; }
+              EXISTS=$(mgmt -H "Content-Type: application/json" -d "{\"operation\":\"read-resource\",\"address\":[{\"deployment\":\"$P.war\"}]}" "$WILDFLY_MANAGEMENT")
+              if echo "$EXISTS" | grep -q '"outcome" *: *"success"'; then
+                OP="{\"operation\":\"full-replace-deployment\",\"address\":[],\"name\":\"$P.war\",\"enabled\":true,\"content\":[{\"hash\":{\"BYTES_VALUE\":\"$HASH\"}}]}"
+              else
+                OP="{\"operation\":\"add\",\"address\":[{\"deployment\":\"$P.war\"}],\"enabled\":true,\"content\":[{\"hash\":{\"BYTES_VALUE\":\"$HASH\"}}]}"
+              fi
+              RESP=$(mgmt -H "Content-Type: application/json" -d "$OP" "$WILDFLY_MANAGEMENT")
+              echo "$RESP" | grep -q '"outcome" *: *"success"' || { echo "deploy fallo: $RESP"; exit 1; }
+              echo ">> WAR desplegado: $P.war"
+            - echo ">> Verificando health"
+            - CODE=""
+            - for i in $(seq 1 36); do CODE=$(curl -s -o /dev/null -w "%{http_code}" "$WILDFLY_URL/$P/actuator/health" || true); echo "health intento $i -> HTTP $CODE"; [ "$CODE" = "200" ] && break; sleep 5; done
+            - test "$CODE" = "200" && echo ">> Health OK" || { echo ">> Health FALLO (HTTP $CODE)"; exit 1; }
+    weblogic:
+      - variables:
+          - name: PROJECT
+      - step:
+          name: Desplegar WAR en WebLogic y verificar health
+          runs-on: [self.hosted, linux.shell]
+          script:
+            - if [ -S /var/run/docker.sock ]; then export DOCKER_HOST=unix:///var/run/docker.sock; fi
+            - export WORK="$BITBUCKET_CLONE_DIR/gs-work"
+            - rm -rf "$WORK"; mkdir -p "$WORK"
+            - echo ">> Descargando el proyecto (WAR) con generate-devops"
+            - docker run --rm -v "$WORK:/app/data" -e "PROJECT=$PROJECT" lorenzolince/generate-devops:latest
+            - WAR=$(find "$WORK" -name "*.war" | head -1)
+            - P=$(basename "$WAR" .war)
+            - |
+              API="$WEBLOGIC_URL/management/weblogic/latest"
+              wl() { curl -sS -u "$WEBLOGIC_USER:$WEBLOGIC_PASSWORD" -H "Accept: application/json" -H "X-Requested-By: bitbucket" "$@"; }
+              CODE=$(wl -o /dev/null -w "%{http_code}" "$API/edit/appDeployments/$P")
+              if [ "$CODE" = "200" ]; then
+                echo ">> Quitando la version anterior de $P"
+                wl -X DELETE -o /dev/null -w "DELETE %{http_code}\n" "$API/edit/appDeployments/$P"
+              fi
+              CODE=$(wl -o /tmp/wl-resp.json -w "%{http_code}" -X POST --form-string "model={name: '$P', targets: [ { identity: [ servers, '$WEBLOGIC_TARGET' ] } ] }" -F "sourcePath=@$WAR" "$API/edit/appDeployments")
+              cat /tmp/wl-resp.json; echo
+              [ "$CODE" = "201" ] || { echo "WebLogic respondio $CODE"; exit 1; }
+              echo ">> WAR desplegado: $P"
+            - echo ">> Verificando health"
+            - CODE=""
+            - for i in $(seq 1 36); do CODE=$(curl -s -o /dev/null -w "%{http_code}" "$WEBLOGIC_URL/$P/actuator/health" || true); echo "intento $i -> HTTP $CODE"; [ "$CODE" = "200" ] && break; sleep 5; done
+            - test "$CODE" = "200" && echo ">> Health OK" || { echo ">> Health FALLO (HTTP $CODE)"; exit 1; }
+    kubernetes:
+      - variables:
+          - name: PROJECT
+      - step:
+          name: Desplegar en Kubernetes y verificar health
+          runs-on: [self.hosted, linux.shell]
+          script:
+            - if [ -S /var/run/docker.sock ]; then export DOCKER_HOST=unix:///var/run/docker.sock; fi
+            - export WORK="$BITBUCKET_CLONE_DIR/gs-work"
+            - rm -rf "$WORK"; mkdir -p "$WORK"
+            - echo ">> Descargando el proyecto con generate-devops"
+            - docker run --rm -v "$WORK:/app/data" -e "PROJECT=$PROJECT" lorenzolince/generate-devops:latest
+            - PROJ_DIR=$(ls -d "$WORK"/*/ | head -1)
+            - P=$(basename "$PROJ_DIR")
+            - RELEASE=$(echo "$P" | tr "[:upper:]" "[:lower:]")
+            - |
+              echo ">> Instalando kubectl y helm"
+              if ! command -v kubectl >/dev/null 2>&1; then
+                curl -sL "https://dl.k8s.io/release/v1.30.0/bin/linux/amd64/kubectl" -o /usr/local/bin/kubectl && chmod +x /usr/local/bin/kubectl
+              fi
+              if ! command -v helm >/dev/null 2>&1; then
+                curl -sL https://get.helm.sh/helm-v3.16.0-linux-amd64.tar.gz | tar xz -C /tmp && mv /tmp/linux-amd64/helm /usr/local/bin/helm && chmod +x /usr/local/bin/helm
+              fi
+            - |
+              echo ">> Construyendo y publicando la imagen"
+              export DOCKER_CONFIG=$(mktemp -d)
+              AUTH=$(printf "%s:%s" "$REGISTRY_USER" "$REGISTRY_PASSWORD" | base64 -w0)
+              printf "{\"auths\":{\"%s\":{\"auth\":\"%s\"}}}" "$REGISTRY" "$AUTH" > "$DOCKER_CONFIG/config.json"
+              IMG="$REGISTRY/$RELEASE:$BITBUCKET_BUILD_NUMBER"
+              docker build -t "$IMG" "$PROJ_DIR"
+              docker push "$IMG"
+            - |
+              echo ">> Desplegando con Helm"
+              export KUBECONFIG=$(mktemp)
+              echo "$KUBECONFIG_B64" | base64 -d > "$KUBECONFIG"
+              bash "$BITBUCKET_CLONE_DIR/kubernetes/env-to-values.sh" "$PROJ_DIR/.env" > /tmp/values-env.yaml
+              SET_UI=""
+              if [ "${UI_ENABLED:-false}" = "true" ]; then
+                SET_UI="--set env.SPRINGDOC_UI_ENABLED=true --set env.SPRINGDOC_ENABLED=true --set env.GRAPHQL_SPQR_GUI_ENABLED=true --set env.TEST_WEBSOCKET_UI_ENABLED=true"
+              fi
+              helm upgrade --install "$RELEASE" "$BITBUCKET_CLONE_DIR/kubernetes/chart" -n "$K8S_NAMESPACE" --create-namespace -f /tmp/values-env.yaml --set image.repository="$REGISTRY/$RELEASE" --set image.tag="$BITBUCKET_BUILD_NUMBER" --set imagePullSecret="$PULL_SECRET" --set service.type="${K8S_SERVICE_TYPE:-LoadBalancer}" --set service.port="$K8S_PORT" $SET_UI
+              kubectl -n "$K8S_NAMESPACE" rollout status deploy/"$RELEASE" --timeout=180s
+            - |
+              echo ">> Verificando health"
+              if [ -n "${K8S_HEALTH_URL:-}" ]; then
+                CODE=""
+                for i in $(seq 1 36); do CODE=$(curl -s -o /dev/null -w "%{http_code}" "$K8S_HEALTH_URL/actuator/health" || true); echo "intento $i -> HTTP $CODE"; [ "$CODE" = "200" ] && break; sleep 5; done
+                test "$CODE" = "200" && echo ">> Health OK" || { echo ">> Health FALLO (HTTP $CODE)"; exit 1; }
+              fi
